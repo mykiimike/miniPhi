@@ -22,6 +22,8 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_RNG_HMAC_DRBG
 
+#include <crypto/ct.h>
+
 /**
 @defgroup mpCommonHmacDrbg HMAC-DRBG
 
@@ -39,6 +41,9 @@ deterministic seed.
 
 NIST SP 800-90A approves this for SHA-1, SHA-256, SHA-384 and SHA-512.
 Another hash of the build runs the same steps and is not a NIST DRBG.
+Prediction resistance is not provided: generate does not draw entropy.
+The reseed counter stops at MP_CRYPTO_HMAC_DRBG_RESEED, below the NIST
+limit of 2^48, and a later generate fails until reseed.
 
 @{
 */
@@ -70,6 +75,41 @@ static mp_ret_t _mp_crypto_hmac_drbg_hsm(uint8_t *out, unsigned int size) {
 #endif
 }
 
+#ifdef MP_CRYPTO_SCA
+/* HMAC(key, V || extra || spans) on the plain hash. Masked HMAC draws its
+ * masks from mp_crypto_rng_bytes(), which is this generator: it would call
+ * itself, and fail before the first seed. The key is one digest, shorter
+ * than the block, so it is never hashed first. */
+static void _mp_crypto_hmac_drbg_mac(mp_crypto_hmac_drbg_t *ctx, const uint8_t *extra, const struct _mp_crypto_hmac_drbg_span *span, int count, uint8_t *out) {
+	const mp_crypto_hash_algo_t *algo = ctx->algo;
+	uint8_t pad[MP_CRYPTO_HASH_BLOCK_MAX];
+	uint8_t inner[MP_CRYPTO_HASH_SIZE_MAX];
+	mp_crypto_hash_t h;
+	unsigned int i;
+	int n;
+
+	memset(pad, 0x36, algo->block);
+	for(i = 0; i < algo->size; i++)
+		pad[i] ^= ctx->key[i];
+	mp_crypto_hash_init(&h, algo->name);
+	mp_crypto_hash_update(&h, pad, algo->block);
+	mp_crypto_hash_update(&h, ctx->v, algo->size);
+	if(extra)
+		mp_crypto_hash_update(&h, extra, 1);
+	for(n = 0; n < count; n++)
+		if(span[n].size)
+			mp_crypto_hash_update(&h, span[n].data, span[n].size);
+	mp_crypto_hash_digest(&h, inner);
+	for(i = 0; i < algo->block; i++)
+		pad[i] ^= 0x36 ^ 0x5c;
+	mp_crypto_hash_init(&h, algo->name);
+	mp_crypto_hash_update(&h, pad, algo->block);
+	mp_crypto_hash_update(&h, inner, algo->size);
+	mp_crypto_hash_digest(&h, out);
+	mp_crypto_wipe(pad, sizeof(pad));
+	mp_crypto_wipe(inner, sizeof(inner));
+}
+#else
 /* HMAC(key, V || extra || spans); extra is the 0x00 or 0x01 byte, or nothing */
 static void _mp_crypto_hmac_drbg_mac(mp_crypto_hmac_drbg_t *ctx, const uint8_t *extra, const struct _mp_crypto_hmac_drbg_span *span, int count, uint8_t *out) {
 	mp_crypto_hmac_t hmac;
@@ -84,6 +124,7 @@ static void _mp_crypto_hmac_drbg_mac(mp_crypto_hmac_drbg_t *ctx, const uint8_t *
 			mp_crypto_hmac_update(&hmac, span[n].data, span[n].size);
 	mp_crypto_hmac_final(&hmac, out);
 }
+#endif
 
 /* NIST HMAC_DRBG_Update. No span, or only empty ones, is provided_data = Null: the 0x01 step is skipped */
 static void _mp_crypto_hmac_drbg_update(mp_crypto_hmac_drbg_t *ctx, const struct _mp_crypto_hmac_drbg_span *span, int count) {
@@ -126,7 +167,7 @@ mp_ret_t mp_crypto_hmac_drbg_init(mp_crypto_hmac_drbg_t *ctx, const char *hash, 
 	unsigned int drawn_elen = 0;
 	unsigned int drawn_nlen = 0;
 
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 	algo = mp_crypto_hash_find(hash);
 	if(!algo || !_mp_crypto_hmac_drbg_span_ok(entropy, entropylen) || !_mp_crypto_hmac_drbg_span_ok(nonce, noncelen) || !_mp_crypto_hmac_drbg_span_ok(personal, personlen))
 		return(FALSE);
@@ -139,11 +180,11 @@ mp_ret_t mp_crypto_hmac_drbg_init(mp_crypto_hmac_drbg_t *ctx, const char *hash, 
 		entropy = drawn_entropy;
 		entropylen = drawn_elen;
 		if(!nonce) {
-			drawn_nlen = algo->size / 2;
+			drawn_nlen = algo->size >> 1;
 			if(!drawn_nlen)
 				drawn_nlen = algo->size;
 			if(_mp_crypto_hmac_drbg_hsm(drawn_nonce, drawn_nlen) != TRUE) {
-				memset(drawn_entropy, 0, drawn_elen);
+				mp_crypto_wipe(drawn_entropy, drawn_elen);
 				return(FALSE);
 			}
 			nonce = drawn_nonce;
@@ -165,9 +206,9 @@ mp_ret_t mp_crypto_hmac_drbg_init(mp_crypto_hmac_drbg_t *ctx, const char *hash, 
 	_mp_crypto_hmac_drbg_update(ctx, span, 3);
 	ctx->reseed = 1;
 	if(drawn_elen)
-		memset(drawn_entropy, 0, drawn_elen);
+		mp_crypto_wipe(drawn_entropy, drawn_elen);
 	if(drawn_nlen)
-		memset(drawn_nonce, 0, drawn_nlen);
+		mp_crypto_wipe(drawn_nonce, drawn_nlen);
 	return(TRUE);
 }
 
@@ -206,7 +247,7 @@ mp_ret_t mp_crypto_hmac_drbg_reseed(mp_crypto_hmac_drbg_t *ctx, const void *entr
 	_mp_crypto_hmac_drbg_update(ctx, span, 2);
 	ctx->reseed = 1;
 	if(drawn_len)
-		memset(drawn, 0, drawn_len);
+		mp_crypto_wipe(drawn, drawn_len);
 	return(TRUE);
 }
 
@@ -256,7 +297,7 @@ mp_ret_t mp_crypto_hmac_drbg_generate(mp_crypto_hmac_drbg_t *ctx, void *out, uns
  * @param[in] ctx Context
  */
 void mp_crypto_hmac_drbg_free(mp_crypto_hmac_drbg_t *ctx) {
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 }
 
 /**@}*/

@@ -33,6 +33,7 @@
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA384
 #define SUPPORT_COMMON_CRYPTO_MAC_HMAC
 #define SUPPORT_COMMON_CRYPTO_RNG_HMAC_DRBG
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
@@ -52,6 +53,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include <crypto/ct.h>
+#include "../../../ct/ct.c"
 #include "../../../hash/sha1/sha1.c"
 #include "../../../hash/sha256/sha256.c"
 #undef ROR
@@ -136,8 +139,13 @@ int main(void) {
 		return(host_fail("drbg zero"));
 	if(mp_crypto_hmac_drbg_generate(&ctx, keep, MP_CRYPTO_HMAC_DRBG_MAX + 1, NULL, 0) != FALSE)
 		return(host_fail("drbg max"));
+	ctx.reseed = MP_CRYPTO_HMAC_DRBG_RESEED + 1;
+	if(mp_crypto_hmac_drbg_generate(&ctx, keep, 1, NULL, 0) != FALSE || keep[0] != out[0])
+		return(host_fail("drbg reseed"));
 	mp_crypto_hmac_drbg_free(&ctx);
-	host_invalid_n += 3;
+	if(mp_crypto_hmac_drbg_generate(&ctx, keep, 1, NULL, 0) != FALSE || keep[0] != out[0])
+		return(host_fail("drbg free"));
+	host_invalid_n += 5;
 	/* one Generate is a stream of HMAC blocks; a shorter first request is that prefix.
 	 * a second Generate is a new NIST call and is not a continuation of the bytes. */
 	n = hsize(2);

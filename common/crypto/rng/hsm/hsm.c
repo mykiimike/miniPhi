@@ -37,29 +37,133 @@ The series or the MCU declares the block, and that declaration is what
 puts this module in the build. One read fills the caller's buffer from
 the accelerator. A DRBG seeds from here. mp_crypto_rng_bytes() is the draw.
 
+Every byte goes through the SP 800-90B section 4.4 health tests, with an
+assumed min-entropy H of one bit per byte and alpha = 2^-20: the
+repetition count cutoff is 1 + ceil(20 / H) = 21, and the adaptive
+proportion cutoff over a window of 512 is the binomial quantile, 311.
+The tests have no branch on the samples. They catch a stuck or strongly
+biased block. They do not make the block a validated entropy source.
+
 @{
 */
 
-/**
- * @brief Read entropy from the accelerator
- *
- * @param[out] out Buffer of size bytes
- * @param[in] size Number of bytes
- * @return FALSE when size is empty or the accelerator refuses; out is then unchanged
- */
-mp_ret_t mp_crypto_hsm_entropy(void *out, unsigned int size) {
-	if(!out || !size)
-		return(FALSE);
+#define _HSM_RCT 21u
+#define _HSM_APT_WINDOW 512u
+#define _HSM_APT 311u
+#define _HSM_STARTUP 1024u
+#define _HSM_LATCH 3
+
+static uint32_t _rctLast, _rctRun;
+static uint32_t _aptFirst, _aptHits, _aptSeen;
+static mp_bool_t _started;
+static int _failures;
+
+/* 1 when a byte fails. The state runs across reads, as the tests require. */
+static uint32_t _mp_crypto_hsm_health(const uint8_t *bytes, unsigned int size) {
+	uint32_t bad = 0;
+	unsigned int i;
+
+	for(i = 0; i < size; i++) {
+		uint32_t x = bytes[i];
+		uint32_t same = mp_ct_eq(x, _rctLast);
+		uint32_t open = mp_ct_is_zero(_aptSeen);
+		uint32_t hit;
+
+		_rctRun = mp_ct_select(mp_ct_mask(same), _rctRun + 1u, 1u);
+		_rctLast = x;
+		bad |= mp_ct_ge(_rctRun, _HSM_RCT);
+
+		_aptFirst = mp_ct_select(mp_ct_mask(open), x, _aptFirst);
+		hit = mp_ct_eq(x, _aptFirst);
+		_aptHits = mp_ct_select(mp_ct_mask(open), 1u, _aptHits + hit);
+		bad |= mp_ct_ge(_aptHits, _HSM_APT);
+		_aptSeen = (_aptSeen + 1u) & (_HSM_APT_WINDOW - 1u);
+	}
+	return(bad);
+}
+
+static void _mp_crypto_hsm_reset(void) {
+	_rctLast = 0;
+	_rctRun = 0;
+	_aptFirst = 0;
+	_aptHits = 0;
+	_aptSeen = 0;
+}
+
+/* one accelerator read and the tests over it */
+static mp_ret_t _mp_crypto_hsm_read(uint8_t *out, unsigned int size) {
+	uint32_t bad;
+
 	if(mp_arch_hsm_entropy(out, size) != YES) {
 		static mp_bool_t said;
 
+		mp_crypto_wipe(out, size);
 		if(said == NO) {
 			mp_printk("HSM: accelerator refused the read");
 			said = YES;
 		}
 		return(FALSE);
 	}
+	bad = _mp_crypto_hsm_health(out, size);
+	if(bad) {
+		mp_crypto_wipe(out, size);
+		_mp_crypto_hsm_reset();
+		return(FALSE);
+	}
 	return(TRUE);
+}
+
+/* the start-up tests over 1024 discarded bytes */
+static mp_ret_t _mp_crypto_hsm_startup(void) {
+	uint8_t scratch[32];
+	unsigned int done;
+
+	_mp_crypto_hsm_reset();
+	for(done = 0; done < _HSM_STARTUP; done += sizeof(scratch)) {
+		if(_mp_crypto_hsm_read(scratch, sizeof(scratch)) != TRUE)
+			return(FALSE);
+	}
+	mp_crypto_wipe(scratch, sizeof(scratch));
+	return(TRUE);
+}
+
+/**
+ * @brief Read entropy from the accelerator
+ *
+ * Three failed reads in a row, start-up included, latch the block off
+ * until the next reset: the source is then broken, not unlucky.
+ *
+ * @param[out] out Buffer of size bytes
+ * @param[in] size Number of bytes
+ * @return FALSE when size is empty, the accelerator refuses or a health test fails; out is then wiped
+ */
+mp_ret_t mp_crypto_hsm_entropy(void *out, unsigned int size) {
+	mp_ret_t ok;
+
+	if(!out || !size)
+		return(FALSE);
+	if(_failures >= _HSM_LATCH) {
+		mp_crypto_wipe(out, size);
+		return(FALSE);
+	}
+	if(_started == NO) {
+		ok = _mp_crypto_hsm_startup();
+		if(ok == TRUE)
+			_started = YES;
+	}
+	else
+		ok = TRUE;
+	if(ok == TRUE)
+		ok = _mp_crypto_hsm_read(out, size);
+	else
+		mp_crypto_wipe(out, size);
+	if(ok == TRUE) {
+		_failures = 0;
+		return(TRUE);
+	}
+	if(++_failures == _HSM_LATCH)
+		mp_printk("HSM: health tests failed %d times, the source is off until reset", _HSM_LATCH);
+	return(FALSE);
 }
 
 /**@}*/

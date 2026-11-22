@@ -33,12 +33,17 @@ One task, started with the kernel. It reseeds HMAC-DRBG after
 MP_CRYPTO_RNG_RESEED draws, or on the first draw once the seed is
 MP_CRYPTO_RNG_PERIOD milliseconds old; nobody drawing, it sleeps. With an HSM
 in the build the reseed passes a NULL entropy pointer and the DRBG
-reads the block. Without one, the task samples the low byte of the die
-temperature and of the internal reference and passes those bytes.
+reads the block behind its health tests. Without one, or when the HSM
+refuses, the task samples the low byte of the die temperature and of the
+internal reference and passes those bytes. That is not a validated
+entropy source: the first such seed prints a warning, and a channel that
+returns one value for every sample is refused.
 SHA-256 is the hash when the build carries it.
 
 mp_crypto_rng_bytes() draws from that generator. It stays FALSE until the
 first seed. The HSM, or the die sensors, is the entropy; this is the draw.
+The generator state is shared by every task and core, so each draw and
+reseed holds mp_crypto_lock(). An interrupt must not draw.
 
 @{
 */
@@ -49,9 +54,8 @@ first seed. The HSM, or the die sensors, is the entropy; this is the draw.
 static mp_task_t *_mp_crypto_rng_task;
 static mp_crypto_hmac_drbg_t _mp_crypto_rng_drbg;
 static mp_bool_t _mp_crypto_rng_ready;
-#ifndef SUPPORT_COMMON_CRYPTO_RNG_HSM
 static uint32_t _mp_crypto_rng_stir;
-#endif
+static mp_bool_t _mp_crypto_rng_warned;
 static volatile unsigned long _mp_crypto_rng_draws;
 static unsigned long _mp_rng_seededAt;
 #ifdef SUPPORT_COMMON_MEM
@@ -80,32 +84,51 @@ static const char *_mp_crypto_rng_hash(void) {
 
 #ifdef SUPPORT_COMMON_CRYPTO_RNG_HSM
 
-static mp_bool_t _mp_crypto_rng_reseed(void) {
+/* the HSM behind its health tests; NO when it refuses or is latched off */
+static mp_bool_t _mp_crypto_rng_reseed_hsm(void) {
+	mp_crypto_lock_t key;
 	const char *hash;
+	mp_bool_t ok;
 
+	key = mp_crypto_lock();
 	if(_mp_crypto_rng_ready == YES)
-		return(mp_crypto_hmac_drbg_reseed(&_mp_crypto_rng_drbg, NULL, 0, NULL, 0) == TRUE ? YES : NO);
-
-	hash = _mp_crypto_rng_hash();
-	if(hash && mp_crypto_hmac_drbg_init(&_mp_crypto_rng_drbg, hash, NULL, 0, NULL, 0, NULL, 0) == TRUE)
-		_mp_crypto_rng_ready = YES;
-	return(_mp_crypto_rng_ready);
+		ok = mp_crypto_hmac_drbg_reseed(&_mp_crypto_rng_drbg, NULL, 0, NULL, 0) == TRUE ? YES : NO;
+	else {
+		hash = _mp_crypto_rng_hash();
+		if(hash && mp_crypto_hmac_drbg_init(&_mp_crypto_rng_drbg, hash, NULL, 0, NULL, 0, NULL, 0) == TRUE)
+			_mp_crypto_rng_ready = YES;
+		ok = _mp_crypto_rng_ready;
+	}
+	mp_crypto_unlock(key);
+	return(ok);
 }
 
-#else
+#endif
 
-/* low bytes of the die sensors; 0 when the converter is down or busy */
+#define _MP_CRYPTO_RNG_SAMPLES 40
+
+/* low bytes of the die sensors; 0 when the converter is down, busy or stuck */
 static unsigned int _mp_crypto_rng_noise(uint8_t *out, unsigned int cap) {
 	unsigned int n = 0;
 
 #ifdef MP_ADC_CHANNEL_TEMP
-	int i, sample;
+	unsigned int i, moved[2] = { 0, 0 };
+	int sample, first[2] = { -1, -1 };
 
-	for(i = 0; i < 8 && n < cap; i++) {
-		sample = mp_adc_convert(i & 1 ? MP_ADC_CHANNEL_VREF : MP_ADC_CHANNEL_TEMP);
+	for(i = 0; i < _MP_CRYPTO_RNG_SAMPLES && n < cap; i++) {
+		unsigned int ch = i & 1;
+
+		sample = mp_adc_convert(ch ? MP_ADC_CHANNEL_VREF : MP_ADC_CHANNEL_TEMP);
 		if(sample < 0)
 			continue;
+		if(first[ch] < 0)
+			first[ch] = sample;
+		moved[ch] |= (unsigned int)(sample != first[ch]);
 		out[n++] = (uint8_t)sample;
+	}
+	if(!moved[0] && !moved[1]) {
+		mp_crypto_wipe(out, n);
+		n = 0;
 	}
 #else
 	(void)out;
@@ -114,14 +137,16 @@ static unsigned int _mp_crypto_rng_noise(uint8_t *out, unsigned int cap) {
 	return(n);
 }
 
-static mp_bool_t _mp_crypto_rng_reseed(void) {
-	uint8_t noise[32];
+static mp_bool_t _mp_crypto_rng_reseed_adc(void) {
+	uint8_t noise[_MP_CRYPTO_RNG_SAMPLES + 8];
 	uint8_t nonce[4];
 	unsigned long ticks = mp_clock_ticks();
 	unsigned int n;
 	const char *hash;
+	mp_crypto_lock_t key;
+	mp_bool_t ok;
 
-	n = _mp_crypto_rng_noise(noise, sizeof(noise) - 8);
+	n = _mp_crypto_rng_noise(noise, _MP_CRYPTO_RNG_SAMPLES);
 	if(n == 0)
 		return(NO);
 
@@ -135,27 +160,45 @@ static mp_bool_t _mp_crypto_rng_reseed(void) {
 	noise[n++] = (uint8_t)(_mp_crypto_rng_stir >> 24);
 	_mp_crypto_rng_stir++;
 
-	if(_mp_crypto_rng_ready == YES) {
-		mp_crypto_hmac_drbg_reseed(&_mp_crypto_rng_drbg, noise, n, NULL, 0);
-		memset(noise, 0, sizeof(noise));
-		return(YES);
+	key = mp_crypto_lock();
+	if(_mp_crypto_rng_ready == YES)
+		ok = mp_crypto_hmac_drbg_reseed(&_mp_crypto_rng_drbg, noise, n, NULL, 0) == TRUE ? YES : NO;
+	else {
+		hash = _mp_crypto_rng_hash();
+		nonce[0] = (uint8_t)ticks;
+		nonce[1] = (uint8_t)(ticks >> 8);
+		nonce[2] = (uint8_t)(ticks >> 16);
+		nonce[3] = (uint8_t)(ticks >> 24);
+		if(hash && mp_crypto_hmac_drbg_init(&_mp_crypto_rng_drbg, hash, noise, n, nonce, 4, NULL, 0) == TRUE)
+			_mp_crypto_rng_ready = YES;
+		ok = _mp_crypto_rng_ready;
 	}
-
-	hash = _mp_crypto_rng_hash();
-	nonce[0] = (uint8_t)ticks;
-	nonce[1] = (uint8_t)(ticks >> 8);
-	nonce[2] = (uint8_t)(ticks >> 16);
-	nonce[3] = (uint8_t)(ticks >> 24);
-	if(hash && mp_crypto_hmac_drbg_init(&_mp_crypto_rng_drbg, hash, noise, n, nonce, 4, NULL, 0) == TRUE)
-		_mp_crypto_rng_ready = YES;
-	memset(noise, 0, sizeof(noise));
-	memset(nonce, 0, sizeof(nonce));
-	return(_mp_crypto_rng_ready);
+	if(ok == YES && _mp_crypto_rng_warned == NO) {
+		_mp_crypto_rng_warned = YES;
+#ifdef SUPPORT_COMMON_CRYPTO_RNG_HSM
+		mp_printk("RNG: the HSM refused, seeded from ADC noise; not fit for keys");
+#else
+		mp_printk("RNG: no hardware entropy source, seeded from ADC noise; not fit for keys");
+#endif
+	}
+	mp_crypto_unlock(key);
+	mp_crypto_wipe(noise, sizeof(noise));
+	mp_crypto_wipe(nonce, sizeof(nonce));
+	return(ok);
 }
 
+/* the HSM first; the die sensors, with a warning, when it refuses */
+static mp_bool_t _mp_crypto_rng_reseed(void) {
+#ifdef SUPPORT_COMMON_CRYPTO_RNG_HSM
+	if(_mp_crypto_rng_reseed_hsm() == YES)
+		return(YES);
 #endif
+	return(_mp_crypto_rng_reseed_adc());
+}
 
 static MP_TASK(_mp_crypto_rng_wake) {
+	mp_crypto_lock_t key;
+
 	if(task->signal == MP_TASK_SIG_STOP) {
 		task->signal = MP_TASK_SIG_DEAD;
 		return;
@@ -164,8 +207,10 @@ static MP_TASK(_mp_crypto_rng_wake) {
 		mp_task_delay(task, _mp_crypto_rng_ticks(_MP_CRYPTO_RNG_RETRY));
 		return;
 	}
+	key = mp_crypto_lock();
 	_mp_crypto_rng_draws = 0;
 	_mp_rng_seededAt = mp_clock_ticks();
+	mp_crypto_unlock(key);
 #ifdef SUPPORT_COMMON_MEM
 	/* the memory canaries leave their boot key as soon as there is a secret */
 	if(_mp_rng_memKeyed == NO && mp_mem_rekey(_mp_crypto_rng_kernel) == TRUE)
@@ -185,9 +230,8 @@ void mp_crypto_rng_start(mp_kernel_t *kernel) {
 	if(_mp_crypto_rng_task || !kernel)
 		return;
 	_mp_crypto_rng_ready = NO;
-#ifndef SUPPORT_COMMON_CRYPTO_RNG_HSM
 	_mp_crypto_rng_stir = 0;
-#endif
+	_mp_crypto_rng_warned = NO;
 	_mp_crypto_rng_draws = 0;
 #ifdef SUPPORT_COMMON_MEM
 	_mp_crypto_rng_kernel = kernel;
@@ -205,12 +249,16 @@ void mp_crypto_rng_start(mp_kernel_t *kernel) {
  * Wipes the DRBG. The task dies on the next tick of the pool.
  */
 void mp_crypto_rng_stop(void) {
+	mp_crypto_lock_t key;
+
 	if(_mp_crypto_rng_task) {
 		mp_task_destroy(_mp_crypto_rng_task);
 		_mp_crypto_rng_task = NULL;
 	}
+	key = mp_crypto_lock();
 	mp_crypto_hmac_drbg_free(&_mp_crypto_rng_drbg);
 	_mp_crypto_rng_ready = NO;
+	mp_crypto_unlock(key);
 }
 
 /**
@@ -224,13 +272,23 @@ void mp_crypto_rng_stop(void) {
  * @return FALSE until the task has seeded, or when size is empty
  */
 mp_ret_t mp_crypto_rng_bytes(void *out, unsigned int size) {
-	if(_mp_crypto_rng_ready != YES || !out || !size)
+	mp_crypto_lock_t key;
+	mp_ret_t ret;
+	mp_bool_t due;
+
+	if(!out || !size)
 		return(FALSE);
-	if(++_mp_crypto_rng_draws >= MP_CRYPTO_RNG_RESEED || mp_clock_ticks() - _mp_rng_seededAt >= _mp_crypto_rng_ticks(MP_CRYPTO_RNG_PERIOD)) {
-		if(_mp_crypto_rng_task)
-			mp_task_wake(_mp_crypto_rng_task);
+	key = mp_crypto_lock();
+	if(_mp_crypto_rng_ready != YES) {
+		mp_crypto_unlock(key);
+		return(FALSE);
 	}
-	return(mp_crypto_hmac_drbg_generate(&_mp_crypto_rng_drbg, out, size, NULL, 0));
+	due = (++_mp_crypto_rng_draws >= MP_CRYPTO_RNG_RESEED || mp_clock_ticks() - _mp_rng_seededAt >= _mp_crypto_rng_ticks(MP_CRYPTO_RNG_PERIOD)) ? YES : NO;
+	ret = mp_crypto_hmac_drbg_generate(&_mp_crypto_rng_drbg, out, size, NULL, 0);
+	mp_crypto_unlock(key);
+	if(due == YES && _mp_crypto_rng_task)
+		mp_task_wake(_mp_crypto_rng_task);
+	return(ret);
 }
 
 /**
