@@ -26,6 +26,7 @@
 	typedef struct mp_arch_aes_s {
 		uint8_t key[32];
 		unsigned int keylen;
+		uint8_t failed;
 	} mp_arch_aes_t;
 
 #endif

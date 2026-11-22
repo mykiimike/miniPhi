@@ -126,7 +126,9 @@ const mp_crypto_cipher_algo_t *mp_crypto_cipher_find(const char *name) {
  * @param[in] name Module name or label, any case
  * @param[in] key Key bytes
  * @param[in] keylen Key bytes (AES-128 = 16, AES-192 = 24, AES-256 = 32)
- * @return FALSE when name is not in the build or the key length is wrong
+ * @return FALSE when name is not in the build, the key length is wrong or
+ * the key schedule fails (no mask entropy under MP_CRYPTO_SCA); the context
+ * is then not started
  */
 mp_ret_t mp_crypto_cipher_init(mp_crypto_cipher_t *ctx, const char *name, const void *key, unsigned int keylen) {
 	const mp_crypto_cipher_algo_t *algo = mp_crypto_cipher_find(name);
@@ -136,8 +138,12 @@ mp_ret_t mp_crypto_cipher_init(mp_crypto_cipher_t *ctx, const char *name, const 
 		return(FALSE);
 	if(keylen != algo->keySize)
 		return(FALSE);
+	if(algo->init(&ctx->ctx, key, keylen) != TRUE) {
+		algo->free(&ctx->ctx);
+		memset(ctx, 0, sizeof(*ctx));
+		return(FALSE);
+	}
 	ctx->algo = algo;
-	algo->init(&ctx->ctx, key, keylen);
 	return(TRUE);
 }
 
@@ -183,6 +189,8 @@ unsigned int mp_crypto_cipher_update_block_inv(mp_crypto_cipher_t *ctx, const vo
  * @param[in] cipher Context
  */
 void mp_crypto_cipher_free(mp_crypto_cipher_t *ctx) {
+	if(ctx->algo)
+		ctx->algo->free(&ctx->ctx);
 	memset(ctx, 0, sizeof(*ctx));
 }
 

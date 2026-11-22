@@ -50,7 +50,7 @@ static const uint8_t _ct256[16] = {
 	0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89,
 };
 
-static mp_bool_t _block(unsigned int keylen, const uint8_t *ct) {
+static mp_bool_t _aes_kat(unsigned int keylen, const uint8_t *ct) {
 	static mp_crypto_aes_t aes;
 	uint8_t key[32];
 	uint8_t out[16];
@@ -78,11 +78,11 @@ done:
 }
 
 mp_bool_t mp_crypto_selftest_aes(void) {
-	if(_block(16, _ct128) != YES)
+	if(_aes_kat(16, _ct128) != YES)
 		return(NO);
-	if(_block(24, _ct192) != YES)
+	if(_aes_kat(24, _ct192) != YES)
 		return(NO);
-	return(_block(32, _ct256));
+	return(_aes_kat(32, _ct256));
 }
 
 #endif
