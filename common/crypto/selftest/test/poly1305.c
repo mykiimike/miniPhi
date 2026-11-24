@@ -26,8 +26,10 @@
 #include <string.h>
 #define SUPPORT_COMMON_CRYPTO_MAC_POLY1305
 #define SUPPORT_COMMON_CRYPTO_SELFTEST
+#define SUPPORT_COMMON_CRYPTO_CT
 #define MP_CRYPTO_SELFTEST_POLY1305
 #include <mp.h>
+#include <crypto/ct.h>
 #include <crypto/poly1305.h>
 #include <crypto/selftest.h>
 
@@ -39,6 +41,7 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include "../../ct/ct.c"
 #include "../../mac/poly1305/poly1305.c"
 #include "../mac/poly1305.c"
 int main(void) {

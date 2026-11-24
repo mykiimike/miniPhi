@@ -26,6 +26,7 @@
 #include <string.h>
 
 #define SUPPORT_COMMON_CRYPTO_CIPHER_CHACHA20
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/chacha20.h>
 #include <hostcrypto.h>
@@ -40,6 +41,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include <crypto/ct.h>
+#include "../../../ct/ct.c"
 #include "../chacha20.c"
 
 static uint8_t out[1100];
@@ -131,6 +134,34 @@ int main(void) {
 	host_fill(msg, sizeof(msg));
 	if(host_sched(64, chunk, msg))
 		return(1);
+#ifdef MP_CRYPTO_SCA
+	{
+		uint8_t nce[12];
+		uint8_t scratch[32];
+
+		memset(key, 0x11, sizeof(key));
+		memset(nce, 0x22, sizeof(nce));
+		memset(scratch, 0x33, sizeof(scratch));
+		memset(out, 0xa5, 64);
+		test_mask_entropy_fail = 1;
+		if(mp_crypto_chacha20_init(&ctx, key, 32) != FALSE)
+			return(host_fail("chacha entropy init"));
+		if(mp_crypto_chacha20_update_block(&ctx, scratch, 32, out) != 0 || out[0] != 0xa5)
+			return(host_fail("chacha entropy update"));
+		test_mask_entropy_fail = 0;
+		if(mp_crypto_chacha20_init(&ctx, key, 32) != TRUE)
+			return(host_fail("chacha entropy restore"));
+		mp_crypto_chacha20_set_nonce(&ctx, nce, 12);
+		mp_crypto_chacha20_set_counter(&ctx, 1);
+		test_mask_entropy_fail = 1;
+		memset(out, 0xa5, 64);
+		if(mp_crypto_chacha20_update_block(&ctx, scratch, 32, out) != 0 || out[0] != 0xa5)
+			return(host_fail("chacha entropy block"));
+		test_mask_entropy_fail = 0;
+		mp_crypto_chacha20_free(&ctx);
+		host_invalid_n += 2;
+	}
+#endif
 	host_report("chacha20");
 	return(0);
 }

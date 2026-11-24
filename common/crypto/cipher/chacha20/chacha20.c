@@ -22,6 +22,10 @@
 #ifdef SUPPORT_COMMON_CRYPTO_CIPHER_CHACHA20
 
 #include "chacha20.h"
+#include <crypto/ct.h>
+#ifdef MP_CRYPTO_SCA
+#include <crypto/mask.h>
+#endif
 #include <string.h>
 
 /**
@@ -39,8 +43,19 @@ schedule (there is none: the key is loaded directly into the state).
 The keystream is buffered: mp_crypto_chacha20_update_block() XORs any length
 with the running keystream and refills the 64-byte block as needed.
 
+With MP_CRYPTO_SCA the key is stored as Boolean shares and refreshed on
+every update. Counter, nonce and constants enter a block as (word, 0).
+The 16-word state stays shared through all 20 rounds: each addition is
+mp_crypto_mask_add, and each xor and rotation runs on one share. The
+keystream shares are recombined only in the xor that writes the caller's
+buffer, because that buffer is the ciphertext or the plaintext. One mask
+generator serves the whole update. No entropy means the update writes
+nothing and the init does not keep the key.
+
 @{
 */
+
+#ifndef MP_CRYPTO_SCA
 
 #define _ROTL32(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
 
@@ -70,12 +85,16 @@ static void _chacha20_block(const uint32_t *in, uint32_t *out) {
 	}
 	for(int i = 0; i < 16; i++)
 		out[i] = x[i] + in[i];
-	memset(x, 0, sizeof(x));
+	mp_crypto_wipe(x, sizeof(x));
 }
+
+#endif /* !MP_CRYPTO_SCA */
 
 static uint32_t _le32(const uint8_t *p) {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
+
+#ifndef MP_CRYPTO_SCA
 
 static void _le32_put(uint8_t *p, uint32_t v) {
 	p[0] = (uint8_t)(v); p[1] = (uint8_t)(v >> 8);
@@ -96,9 +115,124 @@ static void _chacha20_keystream(mp_crypto_chacha20_t *ctx, uint8_t *ks) {
 	_chacha20_block(in, out);
 	for(int i = 0; i < 16; i++)
 		_le32_put(ks + 4 * i, out[i]);
-	memset(in, 0, sizeof(in));
-	memset(out, 0, sizeof(out));
+	mp_crypto_wipe(in, sizeof(in));
+	mp_crypto_wipe(out, sizeof(out));
 }
+
+#else
+
+static void _chacha20_xor(uint32_t x[2], const uint32_t y[2]) {
+	x[0] = mp_ct_barrier(x[0] ^ y[0]);
+	x[1] = mp_ct_barrier(x[1] ^ y[1]);
+}
+
+static void _chacha20_rotl(uint32_t x[2], unsigned int n) {
+	uint32_t a = x[0];
+	uint32_t b = x[1];
+
+	x[0] = mp_ct_barrier((a << n) | (a >> (32u - n)));
+	x[1] = mp_ct_barrier((b << n) | (b >> (32u - n)));
+}
+
+/* one quarter round; a, b, c, d name state words, each a share pair */
+static void _chacha20_qr(mp_crypto_mask_rng_t *rng, uint32_t s[][2], int a, int b, int c, int d) {
+	mp_crypto_mask_add(rng, s[a], s[a], s[b]);
+	_chacha20_xor(s[d], s[a]);
+	_chacha20_rotl(s[d], 16);
+	mp_crypto_mask_add(rng, s[c], s[c], s[d]);
+	_chacha20_xor(s[b], s[c]);
+	_chacha20_rotl(s[b], 12);
+	mp_crypto_mask_add(rng, s[a], s[a], s[b]);
+	_chacha20_xor(s[d], s[a]);
+	_chacha20_rotl(s[d], 8);
+	mp_crypto_mask_add(rng, s[c], s[c], s[d]);
+	_chacha20_xor(s[b], s[c]);
+	_chacha20_rotl(s[b], 7);
+	MP_CRYPTO_MASK_PROBE(s[d][0]);
+}
+
+/* 20 rounds on Boolean shares. Counter, nonce and constants are (word, 0). */
+static void _chacha20_keystream(mp_crypto_chacha20_t *ctx, mp_crypto_mask_rng_t *rng) {
+	static const uint32_t c[4] = {0x61707865u, 0x3320646eu, 0x79622d32u, 0x6b206574u};
+	uint32_t in[16][2];
+	uint32_t x[16][2];
+	int i;
+	int r;
+
+	for(i = 0; i < 4; i++) {
+		in[i][0] = c[i];
+		in[i][1] = 0;
+	}
+	for(i = 0; i < 8; i++) {
+		mp_crypto_mask_refresh(rng, ctx->key[i]);
+		in[4 + i][0] = ctx->key[i][0];
+		in[4 + i][1] = ctx->key[i][1];
+		MP_CRYPTO_MASK_PROBE(ctx->key[i][0]);
+	}
+	in[12][0] = ctx->counter;
+	in[12][1] = 0;
+	in[13][0] = _le32(ctx->nonce);
+	in[13][1] = 0;
+	in[14][0] = _le32(ctx->nonce + 4);
+	in[14][1] = 0;
+	in[15][0] = _le32(ctx->nonce + 8);
+	in[15][1] = 0;
+	for(i = 0; i < 16; i++) {
+		x[i][0] = in[i][0];
+		x[i][1] = in[i][1];
+	}
+	for(r = 0; r < 10; r++) {
+		_chacha20_qr(rng, x, 0, 4, 8, 12);
+		_chacha20_qr(rng, x, 1, 5, 9, 13);
+		_chacha20_qr(rng, x, 2, 6, 10, 14);
+		_chacha20_qr(rng, x, 3, 7, 11, 15);
+		_chacha20_qr(rng, x, 0, 5, 10, 15);
+		_chacha20_qr(rng, x, 1, 6, 11, 12);
+		_chacha20_qr(rng, x, 2, 7, 8, 13);
+		_chacha20_qr(rng, x, 3, 4, 9, 14);
+	}
+	for(i = 0; i < 16; i++)
+		mp_crypto_mask_add(rng, ctx->ks[i], x[i], in[i]);
+	mp_crypto_wipe(in, sizeof(in));
+	mp_crypto_wipe(x, sizeof(x));
+}
+
+/* one keystream byte. The word is recombined here and wiped before return. */
+static uint8_t _chacha20_ks_byte(mp_crypto_chacha20_t *ctx, unsigned int idx) {
+	unsigned int wi = idx >> 2;
+	unsigned int sh = (idx & 3u) << 3;
+	uint32_t w;
+	uint8_t b;
+
+	w = mp_ct_barrier(ctx->ks[wi][0]) ^ mp_ct_barrier(ctx->ks[wi][1]);
+	b = (uint8_t)(w >> sh);
+	mp_crypto_wipe(&w, sizeof(w));
+	if((idx & 3u) == 3u)
+		mp_crypto_wipe(ctx->ks[wi], sizeof(ctx->ks[wi]));
+	return(b);
+}
+
+static mp_ret_t _chacha20_share_key(mp_crypto_chacha20_t *ctx, const uint8_t *key) {
+	mp_crypto_mask_rng_t rng;
+	int i;
+
+	if(mp_crypto_mask_start(&rng) != TRUE) {
+		mp_crypto_wipe(ctx, sizeof(*ctx));
+		return(FALSE);
+	}
+	for(i = 0; i < 8; i++) {
+		uint32_t w = _le32(key + 4 * i);
+
+		ctx->key[i][0] = mp_crypto_mask_word(&rng);
+		ctx->key[i][1] = mp_ct_barrier(w ^ ctx->key[i][0]);
+		MP_CRYPTO_MASK_PROBE(ctx->key[i][0]);
+		mp_crypto_wipe(&w, sizeof(w));
+	}
+	mp_crypto_mask_stop(&rng);
+	return(TRUE);
+}
+
+#endif
 
 /**
  * @brief Start a ChaCha20 context
@@ -106,15 +240,23 @@ static void _chacha20_keystream(mp_crypto_chacha20_t *ctx, uint8_t *ks) {
  * @param[in] ctx Uninitialised context
  * @param[in] key 32 bytes
  * @param[in] keylen Must be 32
- * @return TRUE when the key length is 32, FALSE otherwise
+ * @return TRUE when the key length is 32, FALSE otherwise. With
+ * MP_CRYPTO_SCA, FALSE when the mask generator has no entropy; the
+ * context is then wiped and holds no key.
  */
 mp_ret_t mp_crypto_chacha20_init(mp_crypto_chacha20_t *ctx, const void *key, unsigned int keylen) {
 	if(!ctx || !key)
 		return(FALSE);
 	if(keylen != MP_CRYPTO_CHACHA20_KEY)
 		return(FALSE);
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
+#ifdef MP_CRYPTO_SCA
+	if(_chacha20_share_key(ctx, key) != TRUE)
+		return(FALSE);
+	ctx->ready = 1;
+#else
 	memcpy(ctx->key, key, MP_CRYPTO_CHACHA20_KEY);
+#endif
 	ctx->counter = 0;
 	ctx->ksLeft = 0;
 	return(TRUE);
@@ -132,6 +274,9 @@ void mp_crypto_chacha20_set_nonce(mp_crypto_chacha20_t *ctx, const void *nonce, 
 		return;
 	memcpy(ctx->nonce, nonce, MP_CRYPTO_CHACHA20_NONCE);
 	ctx->ksLeft = 0;
+#ifdef MP_CRYPTO_SCA
+	mp_crypto_wipe(ctx->ks, sizeof(ctx->ks));
+#endif
 }
 
 /**
@@ -146,6 +291,9 @@ void mp_crypto_chacha20_set_counter(mp_crypto_chacha20_t *ctx, uint32_t counter)
 	ctx->counter = counter;
 	ctx->ksLeft = 0;
 	ctx->stop = 0;
+#ifdef MP_CRYPTO_SCA
+	mp_crypto_wipe(ctx->ks, sizeof(ctx->ks));
+#endif
 }
 
 /**
@@ -155,7 +303,10 @@ void mp_crypto_chacha20_set_counter(mp_crypto_chacha20_t *ctx, uint32_t counter)
  * @param[in] in Any length
  * @param[in] inlen Bytes to take from in
  * @param[out] out At least inlen bytes
- * @return Bytes written, or 0 when the block counter would wrap (out untouched)
+ * @return Bytes written, or 0 when the block counter would wrap or, with
+ * MP_CRYPTO_SCA, when the mask generator has no entropy. out is then
+ * untouched. The keystream word is recombined in the xor below because
+ * the bytes written here are the caller's ciphertext or plaintext.
  */
 unsigned int mp_crypto_chacha20_update_block(mp_crypto_chacha20_t *ctx, const void *in, unsigned int inlen, uint8_t *out) {
 	const uint8_t *p;
@@ -164,9 +315,17 @@ unsigned int mp_crypto_chacha20_update_block(mp_crypto_chacha20_t *ctx, const vo
 	unsigned int k;
 	unsigned int fresh;
 	unsigned int blocks;
+#ifdef MP_CRYPTO_SCA
+	mp_crypto_mask_rng_t rng;
+	int i;
+#endif
 
 	if(!ctx || (!in && inlen) || (inlen && !out))
 		return(0);
+#ifdef MP_CRYPTO_SCA
+	if(!ctx->ready)
+		return(0);
+#endif
 	fresh = inlen > ctx->ksLeft ? inlen - ctx->ksLeft : 0;
 	if(fresh) {
 		/* one block per counter, including the value 2^32-1; the next is a reuse */
@@ -174,18 +333,32 @@ unsigned int mp_crypto_chacha20_update_block(mp_crypto_chacha20_t *ctx, const vo
 
 		if(ctx->stop)
 			return(0);
-		blocks = (fresh + MP_CRYPTO_CHACHA20_BLOCK - 1) / MP_CRYPTO_CHACHA20_BLOCK;
+		/* 64-byte blocks. A shift, so the public length is not divided. */
+		blocks = (fresh + (MP_CRYPTO_CHACHA20_BLOCK - 1)) >> 6;
 		room = 0x100000000ull - (unsigned long long)ctx->counter;
 		if((unsigned long long)blocks > room)
 			return(0);
 	}
+#ifdef MP_CRYPTO_SCA
+	/* one generator for this update, including a buffer-only call */
+	if(inlen) {
+		if(mp_crypto_mask_start(&rng) != TRUE)
+			return(0);
+		for(i = 0; i < 8; i++)
+			mp_crypto_mask_refresh(&rng, ctx->key[i]);
+	}
+#endif
 	p = (const uint8_t *)in;
 	o = out;
 	n = inlen;
 	k = MP_CRYPTO_CHACHA20_BLOCK - ctx->ksLeft;
 	while(n--) {
 		if(ctx->ksLeft == 0) {
+#ifdef MP_CRYPTO_SCA
+			_chacha20_keystream(ctx, &rng);
+#else
 			_chacha20_keystream(ctx, ctx->ks);
+#endif
 			if(ctx->counter == 0xffffffffu) {
 				ctx->stop = 1;
 				ctx->counter = 0;
@@ -195,9 +368,17 @@ unsigned int mp_crypto_chacha20_update_block(mp_crypto_chacha20_t *ctx, const vo
 			ctx->ksLeft = MP_CRYPTO_CHACHA20_BLOCK;
 			k = 0;
 		}
+#ifdef MP_CRYPTO_SCA
+		*o++ = *p++ ^ _chacha20_ks_byte(ctx, k++);
+#else
 		*o++ = *p++ ^ ctx->ks[k++];
+#endif
 		ctx->ksLeft--;
 	}
+#ifdef MP_CRYPTO_SCA
+	if(inlen)
+		mp_crypto_mask_stop(&rng);
+#endif
 	return(inlen);
 }
 
@@ -213,7 +394,7 @@ unsigned int mp_crypto_chacha20_update_block_inv(mp_crypto_chacha20_t *ctx, cons
 void mp_crypto_chacha20_free(mp_crypto_chacha20_t *ctx) {
 	if(!ctx)
 		return;
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 }
 
 /**@}*/

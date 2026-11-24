@@ -45,29 +45,48 @@
 	typedef struct mp_crypto_chacha20_s mp_crypto_chacha20_t;
 
 	/** ChaCha20 context, owned by the caller. A stream cipher: the
-	 *  keystream is buffered so any length can be XORed. */
+	 *  keystream is buffered so any length can be XORed.
+	 *  With MP_CRYPTO_SCA the key and the buffered keystream are Boolean
+	 *  shares. The keystream is recombined only while it is xored into
+	 *  the caller's buffer. */
 	struct mp_crypto_chacha20_s {
+#ifdef MP_CRYPTO_SCA
+		/** eight key words, each a Boolean share pair */
+		uint32_t key[8][2];
+#else
 		/** 256-bit key */
 		uint8_t key[MP_CRYPTO_CHACHA20_KEY];
+#endif
 		/** 96-bit nonce */
 		uint8_t nonce[MP_CRYPTO_CHACHA20_NONCE];
 		/** 32-bit block counter */
 		uint32_t counter;
+#ifdef MP_CRYPTO_SCA
+		/** buffered keystream block, Boolean shares */
+		uint32_t ks[16][2];
+#else
 		/** buffered keystream block */
 		uint8_t ks[MP_CRYPTO_CHACHA20_BLOCK];
+#endif
 		/** bytes left in ks */
 		unsigned int ksLeft;
 		/** 1 once the block counter has been used at 2^32-1; the next block is refused */
 		uint8_t stop;
+#ifdef MP_CRYPTO_SCA
+		/** 1 after init stored key shares. A failed init leaves this 0. */
+		uint8_t ready;
+#endif
 	};
 
-	/** FALSE when the key length is not 32 */
+	/** FALSE when the key length is not 32. With MP_CRYPTO_SCA, also FALSE
+	 *  when the mask generator has no entropy: the key is not stored. */
 	mp_ret_t mp_crypto_chacha20_init(mp_crypto_chacha20_t *ctx, const void *key, unsigned int keylen);
 	/** set the 96-bit nonce (call before the first update_block) */
 	void mp_crypto_chacha20_set_nonce(mp_crypto_chacha20_t *ctx, const void *nonce, unsigned int noncelen);
 	/** set the 32-bit block counter (1 for RFC 8439 data, 0 for the AEAD key block) */
 	void mp_crypto_chacha20_set_counter(mp_crypto_chacha20_t *ctx, uint32_t counter);
-	/** bytes written, or 0 when the 32-bit block counter would wrap; out is then untouched */
+	/** bytes written, or 0 when the 32-bit block counter would wrap or, with
+	 *  MP_CRYPTO_SCA, when the mask generator has no entropy. out is then untouched */
 	unsigned int mp_crypto_chacha20_update_block(mp_crypto_chacha20_t *ctx, const void *in, unsigned int inlen, uint8_t *out);
 	/** bytes written, at most inlen; the same as update_block (stream cipher) */
 	unsigned int mp_crypto_chacha20_update_block_inv(mp_crypto_chacha20_t *ctx, const void *in, unsigned int inlen, uint8_t *out);

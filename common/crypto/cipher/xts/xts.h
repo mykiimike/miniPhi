@@ -46,8 +46,14 @@
 	struct mp_crypto_xts_s {
 		mp_crypto_aes_t data;
 		mp_crypto_aes_t tweak;
+#ifdef MP_CRYPTO_SCA
+		/** T = E_K2(tweak) as two Boolean shares. Alpha-multiples stay shared. */
+		uint8_t T0[MP_CRYPTO_XTS_BLOCK];
+		uint8_t T1[MP_CRYPTO_XTS_BLOCK];
+#else
 		/** AES-enc(Key2, tweak), the start of a data unit */
 		uint8_t T[MP_CRYPTO_XTS_BLOCK];
+#endif
 		/** YES after mp_crypto_xts_set_tweak() */
 		mp_bool_t armed;
 	};

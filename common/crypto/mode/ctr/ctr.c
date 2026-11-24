@@ -21,6 +21,7 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_MODE_CTR
 
+#include <crypto/ct.h>
 #include <string.h>
 
 /**
@@ -48,24 +49,30 @@ static void _mp_crypto_ctr_inc(uint8_t *c) {
 	}
 }
 
-static mp_ret_t _mp_crypto_ctr_init(mp_crypto_cipher_mode_t *m, mp_crypto_cipher_t *cipher, const void *iv, unsigned int ivlen, mp_bool_t encrypt) {
+mp_ret_t mp_crypto_ctr_init(mp_crypto_ctr_t *m, mp_crypto_cipher_t *cipher, const void *iv, unsigned int ivlen) {
 	if(!m || !cipher || !iv)
 		return(FALSE);
 	if(ivlen != MP_CRYPTO_MODE_BLOCK_MAX)
 		return(FALSE);
 	if(!cipher->algo)
 		return(FALSE);
-	(void)encrypt; /* CTR is symmetric */
-	memset(m, 0, sizeof(*m));
+	mp_crypto_wipe(m, sizeof(*m));
 	m->cipher = cipher;
 	memcpy(m->iv, iv, MP_CRYPTO_MODE_BLOCK_MAX); /* counter */
-	mp_crypto_cipher_update_block(m->cipher, m->iv, MP_CRYPTO_MODE_BLOCK_MAX, m->auth); /* first keystream */
+#ifdef MP_CRYPTO_SCA
+	if(mp_crypto_cipher_update_block(m->cipher, m->iv, MP_CRYPTO_MODE_BLOCK_MAX, m->ks) != MP_CRYPTO_MODE_BLOCK_MAX) {
+		mp_crypto_wipe(m, sizeof(*m));
+		return(FALSE);
+	}
+#else
+	mp_crypto_cipher_update_block(m->cipher, m->iv, MP_CRYPTO_MODE_BLOCK_MAX, m->ks); /* first keystream */
+#endif
 	_mp_crypto_ctr_inc(m->iv);
-	m->leftover = MP_CRYPTO_MODE_BLOCK_MAX; /* keystream bytes left in auth */
+	m->leftover = MP_CRYPTO_MODE_BLOCK_MAX; /* keystream bytes left in ks */
 	return(TRUE);
 }
 
-static unsigned int _mp_crypto_ctr_update(mp_crypto_cipher_mode_t *m, const void *in, unsigned int inlen, uint8_t *out) {
+static unsigned int _mp_crypto_ctr_update(mp_crypto_ctr_t *m, const void *in, unsigned int inlen, uint8_t *out) {
 	if(!m || !m->cipher || !m->cipher->algo || (!in && inlen))
 		return(0);
 	const uint8_t *p = (const uint8_t *)in;
@@ -75,45 +82,36 @@ static unsigned int _mp_crypto_ctr_update(mp_crypto_cipher_mode_t *m, const void
 
 	while(inlen--) {
 		if(m->leftover == 0) {
-			mp_crypto_cipher_update_block(m->cipher, m->iv, MP_CRYPTO_MODE_BLOCK_MAX, m->auth);
+#ifdef MP_CRYPTO_SCA
+			if(mp_crypto_cipher_update_block(m->cipher, m->iv, MP_CRYPTO_MODE_BLOCK_MAX, m->ks) != MP_CRYPTO_MODE_BLOCK_MAX)
+				return(0);
+#else
+			mp_crypto_cipher_update_block(m->cipher, m->iv, MP_CRYPTO_MODE_BLOCK_MAX, m->ks);
+#endif
 			_mp_crypto_ctr_inc(m->iv);
 			m->leftover = MP_CRYPTO_MODE_BLOCK_MAX;
 			k = 0;
 		}
-		*o++ = *p++ ^ m->auth[k++];
+		*o++ = *p++ ^ m->ks[k++];
 		m->leftover--;
 		written++;
 	}
 	return(written);
 }
 
-static unsigned int _mp_crypto_ctr_update_aad(mp_crypto_cipher_mode_t *m, const void *aad, unsigned int len) {
-	(void)m; (void)aad; (void)len;
-	return(0); /* CTR is not AEAD */
+unsigned int mp_crypto_ctr_encrypt(mp_crypto_ctr_t *m, const void *in, unsigned int inlen, uint8_t *out) {
+	return(_mp_crypto_ctr_update(m, in, inlen, out));
 }
 
-static unsigned int _mp_crypto_ctr_final(mp_crypto_cipher_mode_t *m, uint8_t *out, uint8_t *tag) {
-	(void)out; (void)tag;
-	/* the keystream tail is dropped, never reused with a new IV */
-	m->leftover = 0;
-	return(0);
+unsigned int mp_crypto_ctr_decrypt(mp_crypto_ctr_t *m, const void *in, unsigned int inlen, uint8_t *out) {
+	return(_mp_crypto_ctr_update(m, in, inlen, out));
 }
 
-static void _mp_crypto_ctr_free(mp_crypto_cipher_mode_t *m) {
+void mp_crypto_ctr_free(mp_crypto_ctr_t *m) {
 	if(!m)
 		return;
-	memset(m, 0, sizeof(*m));
+	mp_crypto_wipe(m, sizeof(*m));
 }
-
-const mp_crypto_cipher_mode_algo_t mp_crypto_cipher_mode_ctr_algo = {
-	"CTR", "CTR",
-	MP_CRYPTO_MODE_BLOCK_MAX, 0,
-	_mp_crypto_ctr_init,
-	_mp_crypto_ctr_update,
-	_mp_crypto_ctr_update_aad,
-	_mp_crypto_ctr_final,
-	_mp_crypto_ctr_free,
-};
 
 /**@}*/
 

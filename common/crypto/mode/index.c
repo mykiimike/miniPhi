@@ -21,7 +21,7 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_MODE
 
-#include <string.h>
+#include <crypto/ct.h>
 
 /**
 @defgroup mpCommonMode Cipher mode API
@@ -46,28 +46,22 @@ if(mp_crypto_cipher_init(&cipher, "AES", key, 16) == TRUE) {
 }
 @endcode
 
-A new mode needs its functions and one line in the table below.
+The table is AEAD streaming only. CBC is mp_crypto_cbc_encrypt() /
+mp_crypto_cbc_decrypt(), CTR is mp_crypto_ctr_encrypt() /
+mp_crypto_ctr_decrypt(); neither takes a tag. A new AEAD needs its
+functions and one line in the table below.
+GCM streaming is encryption only; decryption is mp_crypto_gcm_open(),
+which checks the tag before writing plaintext. A (key, nonce) pair for
+GCM must never be repeated. The mode does not mint the nonce.
 
 @{
 */
 
-#ifdef SUPPORT_COMMON_CRYPTO_MODE_CBC
-	extern const mp_crypto_cipher_mode_algo_t mp_crypto_cipher_mode_cbc_algo;
-#endif
-#ifdef SUPPORT_COMMON_CRYPTO_MODE_CTR
-	extern const mp_crypto_cipher_mode_algo_t mp_crypto_cipher_mode_ctr_algo;
-#endif
 #ifdef SUPPORT_COMMON_CRYPTO_MODE_GCM
 	extern const mp_crypto_cipher_mode_algo_t mp_crypto_cipher_mode_gcm_algo;
 #endif
 
 static const mp_crypto_cipher_mode_algo_t *_mp_crypto_mode_algos[] = {
-#ifdef SUPPORT_COMMON_CRYPTO_MODE_CBC
-	&mp_crypto_cipher_mode_cbc_algo,
-#endif
-#ifdef SUPPORT_COMMON_CRYPTO_MODE_CTR
-	&mp_crypto_cipher_mode_ctr_algo,
-#endif
 #ifdef SUPPORT_COMMON_CRYPTO_MODE_GCM
 	&mp_crypto_cipher_mode_gcm_algo,
 #endif
@@ -132,20 +126,20 @@ const mp_crypto_cipher_mode_algo_t *mp_crypto_cipher_mode_find(const char *name)
  * @param[in] name Module name or label, any case
  * @param[in] cipher A cipher the caller already started
  * @param[in] iv IV or nonce bytes
- * @param[in] ivlen IV bytes (CBC/CTR = 16, GCM = 12)
- * @param[in] encrypt TRUE for encryption, FALSE for decryption
- * @return TRUE on success, FALSE when name is unknown, the IV is wrong or the cipher is not started
+ * @param[in] ivlen Nonce bytes (GCM = 12)
+ * @param[in] encrypt TRUE to seal. GCM returns FALSE when this is FALSE.
+ * @return TRUE on success, FALSE when name is not an AEAD in the build, the nonce is wrong, the cipher is not started, or GCM is asked to decrypt
  */
 mp_ret_t mp_crypto_cipher_mode_init(mp_crypto_cipher_mode_t *m, const char *name, mp_crypto_cipher_t *cipher, const void *iv, unsigned int ivlen, mp_bool_t encrypt) {
 	const mp_crypto_cipher_mode_algo_t *algo = mp_crypto_cipher_mode_find(name);
 	if(!m)
 		return(FALSE);
-	memset(m, 0, sizeof(*m));
+	mp_crypto_wipe(m, sizeof(*m));
 	if(!algo)
 		return(FALSE);
-	mp_ret_t r = algo->init(m, cipher, iv, ivlen, encrypt); /* may memset m again */
+	mp_ret_t r = algo->init(m, cipher, iv, ivlen, encrypt); /* may wipe m again */
 	if(r != TRUE) {
-		memset(m, 0, sizeof(*m));
+		mp_crypto_wipe(m, sizeof(*m));
 		return(FALSE);
 	}
 	m->algo = algo; /* set after the mode wiped and set up its own state */
@@ -208,7 +202,7 @@ void mp_crypto_cipher_mode_free(mp_crypto_cipher_mode_t *m) {
 	if(m->algo)
 		m->algo->free(m);
 	else
-		memset(m, 0, sizeof(*m));
+		mp_crypto_wipe(m, sizeof(*m));
 }
 
 /**@}*/

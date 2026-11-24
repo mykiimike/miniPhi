@@ -27,10 +27,12 @@
 #include <string.h>
 
 #define SUPPORT_COMMON_CRYPTO_CIPHER_AES
+#define SUPPORT_COMMON_CRYPTO_CT
 #define MP_CRYPTO_AES_BITS 256
 #define SUPPORT_COMMON_CRYPTO_CIPHER_XTS
 #include <mp.h>
 #include <crypto/aes.h>
+#include <crypto/ct.h>
 #include <crypto/xts.h>
 #include <hostcrypto.h>
 #include "vectors_wycheproof.h"
@@ -93,6 +95,28 @@ int main(void) {
 	}
 	if(unit(key, 48, tw, 16, msg, 16, ct, 1) || unit(key, 32, tw, 15, msg, 16, ct, 1) || unit(key, 32, tw, 16, msg, 15, ct, 1))
 		return(host_fail("xts refuse"));
+#ifdef MP_CRYPTO_SCA
+	{
+		mp_crypto_xts_t ctx;
+		uint8_t kept[32];
+
+		memset(kept, 0x5a, sizeof(kept));
+		test_mask_entropy_fail = 0;
+		if(mp_crypto_xts_init(&ctx, key, 32) != TRUE)
+			return(host_fail("xts entropy init"));
+		test_mask_entropy_fail = 1;
+		if(mp_crypto_xts_set_tweak(&ctx, tw, 16) != FALSE)
+			return(host_fail("xts entropy tweak"));
+		test_mask_entropy_fail = 0;
+		if(mp_crypto_xts_set_tweak(&ctx, tw, 16) != TRUE)
+			return(host_fail("xts entropy tweak ok"));
+		test_mask_entropy_fail = 1;
+		if(mp_crypto_xts_update(&ctx, msg, 32, kept) != 0 || kept[0] != 0x5a)
+			return(host_fail("xts entropy update"));
+		test_mask_entropy_fail = 0;
+		mp_crypto_xts_free(&ctx);
+	}
+#endif
 	host_report("xts");
 	return(0);
 }

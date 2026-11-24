@@ -33,9 +33,11 @@
 #endif
 #define SUPPORT_COMMON_CRYPTO_MODE
 #define SUPPORT_COMMON_CRYPTO_MODE_CBC
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/aes.h>
 #include <crypto/cipher.h>
+#include <crypto/ct.h>
 #include <crypto/mode.h>
 #include <hostcrypto.h>
 #include "vectors_ref.h"
@@ -50,6 +52,7 @@ void test_printk(const char *fmt, ...) {
 
 #include "../../../cipher/aes/aes.c"
 #include "../../../cipher/index.c"
+#include "../../../ct/ct.c"
 #include "../cbc.c"
 #include "../../index.c"
 
@@ -59,7 +62,7 @@ static uint8_t msg[1100];
 
 static int go(int enc, const uint8_t *k, unsigned int klen, const uint8_t *v, unsigned int vlen, const uint8_t *in, unsigned int len, const unsigned int *cuts, unsigned int ncuts, uint8_t *out, unsigned int *written) {
 	mp_crypto_cipher_t cipher;
-	mp_crypto_cipher_mode_t mode;
+	mp_crypto_cbc_t mode;
 	unsigned int pos = 0;
 	unsigned int w = 0;
 	unsigned int i;
@@ -67,7 +70,7 @@ static int go(int enc, const uint8_t *k, unsigned int klen, const uint8_t *v, un
 
 	if(mp_crypto_cipher_init(&cipher, "AES", k, klen) != TRUE)
 		return(-1);
-	if(mp_crypto_cipher_mode_init(&mode, "CBC", &cipher, v, vlen, enc ? TRUE : FALSE) != TRUE) {
+	if((enc ? mp_crypto_cbc_encrypt_init(&mode, &cipher, v, vlen) : mp_crypto_cbc_decrypt_init(&mode, &cipher, v, vlen)) != TRUE) {
 		mp_crypto_cipher_free(&cipher);
 		return(-1);
 	}
@@ -77,11 +80,10 @@ static int go(int enc, const uint8_t *k, unsigned int klen, const uint8_t *v, un
 		ncuts = 1;
 	}
 	for(i = 0; i < ncuts; i++) {
-		w += mp_crypto_cipher_mode_update(&mode, in + pos, cuts[i], out + w);
+		w += (enc ? mp_crypto_cbc_encrypt(&mode, in + pos, cuts[i], out + w) : mp_crypto_cbc_decrypt(&mode, in + pos, cuts[i], out + w));
 		pos += cuts[i];
 	}
-	mp_crypto_cipher_mode_final(&mode, NULL, NULL);
-	mp_crypto_cipher_mode_free(&mode);
+	mp_crypto_cbc_free(&mode);
 	mp_crypto_cipher_free(&cipher);
 	*written = w;
 	return(0);
@@ -136,6 +138,47 @@ int main(void) {
 	host_fill(msg, sizeof(msg));
 	if(host_sched(16, run, NULL))
 		return(1);
+#ifdef MP_CRYPTO_SCA
+	{
+		mp_crypto_cipher_t cipher;
+		mp_crypto_cbc_t mode;
+		uint8_t kept[16];
+
+		memset(kept, 0x5a, sizeof(kept));
+		test_mask_entropy_fail = 0;
+		if(mp_crypto_cipher_init(&cipher, "AES", key, MP_CRYPTO_AES_KEY) != TRUE)
+			return(host_fail("cbc entropy init"));
+		if(mp_crypto_cbc_encrypt_init(&mode, &cipher, iv, 16) != TRUE)
+			return(host_fail("cbc entropy mode"));
+		test_mask_entropy_fail = 1;
+		if(mp_crypto_cbc_encrypt(&mode, msg, 16, kept) != 0 || kept[0] != 0x5a)
+			return(host_fail("cbc entropy update"));
+		test_mask_entropy_fail = 0;
+		mp_crypto_cbc_free(&mode);
+		mp_crypto_cipher_free(&cipher);
+	}
+#endif
+	{
+		mp_crypto_cipher_t cipher;
+		mp_crypto_cbc_t mode;
+		uint8_t kept[16];
+
+		memset(kept, 0x5a, sizeof(kept));
+		if(mp_crypto_cipher_init(&cipher, "AES", key, MP_CRYPTO_AES_KEY) != TRUE)
+			return(host_fail("cbc dir cipher"));
+		if(mp_crypto_cbc_decrypt_init(&mode, &cipher, iv, 16) != TRUE)
+			return(host_fail("cbc dir dec"));
+		if(mp_crypto_cbc_encrypt(&mode, msg, 16, kept) != 0 || kept[0] != 0x5a)
+			return(host_fail("cbc encrypt on decrypt"));
+		mp_crypto_cbc_free(&mode);
+		if(mp_crypto_cbc_encrypt_init(&mode, &cipher, iv, 16) != TRUE)
+			return(host_fail("cbc dir enc"));
+		if(mp_crypto_cbc_decrypt(&mode, msg, 16, kept) != 0 || kept[0] != 0x5a)
+			return(host_fail("cbc decrypt on encrypt"));
+		mp_crypto_cbc_free(&mode);
+		mp_crypto_cipher_free(&cipher);
+		host_invalid_n += 2;
+	}
 	host_report("cbc");
 	return(0);
 }

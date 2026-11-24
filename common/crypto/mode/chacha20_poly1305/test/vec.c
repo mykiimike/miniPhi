@@ -29,12 +29,12 @@
 
 #define SUPPORT_COMMON_CRYPTO_CIPHER_CHACHA20
 #define SUPPORT_COMMON_CRYPTO_MAC_POLY1305
-#define SUPPORT_COMMON_CRYPTO_MAC
 #define SUPPORT_COMMON_CRYPTO_MODE_CHACHA20_POLY1305
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/chacha20.h>
 #include <crypto/poly1305.h>
-#include <crypto/mac.h>
+#include <crypto/ct.h>
 #include <crypto/chacha20_poly1305.h>
 #include <hostcrypto.h>
 #include "vectors_wycheproof.h"
@@ -53,8 +53,8 @@ void test_printk(const char *fmt, ...) {
 #include "../../../cipher/chacha20/chacha20.c"
 #undef _le32
 #undef _le32_put
+#include "../../../ct/ct.c"
 #include "../../../mac/poly1305/poly1305.c"
-#include "../../../mac/index.c"
 #include "../chacha20_poly1305.c"
 
 static int zeroed(const uint8_t *p, unsigned int n) {
@@ -166,6 +166,42 @@ int main(void) {
 		if(mp_crypto_chacha20_poly1305_decrypt(key, 32, nonce, 12, "aad", 3, n ? ct : NULL, n, tag, pt) != TRUE || (n && memcmp(pt, msg, n) != 0))
 			return(host_fail("cp len"));
 	}
+	{
+		uint8_t tiny = 0xa5;
+		uint8_t lb[16];
+		static const uint8_t wide[16] = {
+			0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+			0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+		};
+
+		if(mp_crypto_chacha20_poly1305_encrypt(key, 32, nonce, 12, NULL, 0, &tiny, MP_CRYPTO_CHACHA20_POLY1305_MAX + 1, &tiny, tag) != FALSE)
+			return(host_fail("cp limit"));
+		if(mp_crypto_chacha20_poly1305_decrypt(key, 32, nonce, 12, NULL, 0, &tiny, MP_CRYPTO_CHACHA20_POLY1305_MAX + 1, tag, &tiny) != FALSE)
+			return(host_fail("cp limit open"));
+		host_invalid_n += 2;
+		/* le64 byte counts that do not fit in 32 bits: 2^32 and 2^32+1 */
+		_mp_crypto_cp_lenblock(lb, 0x100000000ull, 0x100000001ull);
+		if(memcmp(lb, wide, 16) != 0)
+			return(host_fail("cp lenblock"));
+	}
+#ifdef MP_CRYPTO_SCA
+	{
+		uint8_t t[16];
+
+		memset(ct, 0xa5, 32);
+		memset(t, 0xa5, sizeof(t));
+		memset(pt, 0xa5, 32);
+		test_mask_entropy_fail = 1;
+		if(mp_crypto_chacha20_poly1305_encrypt(key, 32, nonce, 12, NULL, 0, msg, 16, ct, t) != FALSE)
+			return(host_fail("cp entropy seal"));
+		if(ct[0] != 0xa5 || t[0] != 0xa5)
+			return(host_fail("cp entropy seal"));
+		if(mp_crypto_chacha20_poly1305_decrypt(key, 32, nonce, 12, NULL, 0, msg, 16, t, pt) != FALSE || !zeroed(pt, 16))
+			return(host_fail("cp entropy open"));
+		test_mask_entropy_fail = 0;
+		host_invalid_n += 2;
+	}
+#endif
 	host_report("chacha20-poly1305");
 	return(0);
 }

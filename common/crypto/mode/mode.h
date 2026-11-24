@@ -38,64 +38,63 @@
 	typedef struct mp_crypto_cipher_mode_algo_s mp_crypto_cipher_mode_algo_t;
 	typedef struct mp_crypto_cipher_mode_s mp_crypto_cipher_mode_t;
 
-	/** one mode of the build; the caller picks a started cipher to wrap */
+	/** one AEAD of the build (GCM). CBC and CTR are not in this table. */
 	struct mp_crypto_cipher_mode_algo_s {
-		/** module name, "CBC" */
+		/** module name, "GCM" */
 		const char *name;
-		/** display name, "CBC" */
+		/** display name, "GCM" */
 		const char *label;
-		/** IV bytes the mode expects (CBC/CTR = 16, GCM = 12) */
+		/** nonce bytes this AEAD expects (GCM = 12) */
 		unsigned int ivSize;
-		/** AEAD tag bytes, 0 for a mode without authentication */
+		/** tag bytes (GCM = 16) */
 		unsigned int tagSize;
 
-		/** FALSE when the IV is the wrong length or the cipher is not started;
-		 *  encrypt is TRUE for encryption, FALSE for decryption (CBC needs it) */
+		/** FALSE when the nonce is the wrong length, the cipher is not started,
+		 *  or encrypt is FALSE (GCM streaming does not decrypt) */
 		mp_ret_t (*init)(mp_crypto_cipher_mode_t *m, mp_crypto_cipher_t *cipher, const void *iv, unsigned int ivlen, mp_bool_t encrypt);
 		/** bytes written to out */
 		unsigned int (*update)(mp_crypto_cipher_mode_t *m, const void *in, unsigned int inlen, uint8_t *out);
-		/** bytes of associated data absorbed (AEAD only; 0 on a non-AEAD mode) */
+		/** bytes of associated data absorbed */
 		unsigned int (*update_aad)(mp_crypto_cipher_mode_t *m, const void *aad, unsigned int len);
-		/** bytes written to out (padding, last block), and the tag to tag if AEAD */
+		/** bytes written to out, and the tag */
 		unsigned int (*final)(mp_crypto_cipher_mode_t *m, uint8_t *out, uint8_t *tag);
 		/** wipes the mode state; safe on a mode already freed */
 		void (*free)(mp_crypto_cipher_mode_t *m);
 	};
 
 	/**
-	 * @brief Mode state, owned by the caller
+	 * @brief AEAD streaming state (GCM), owned by the caller
 	 *
-	 * The fields are shared by the modes: each uses the ones it needs.
-	 * buf holds a partial block; iv is the chain value (CBC) or the
-	 * counter (CTR/GCM); auth is the GHASH accumulator (GCM) or the
-	 * keystream block (CTR); tag holds the GCM tag or the hash subkey H.
+	 * CBC and CTR do not use this struct. buf holds a partial block,
+	 * iv is the counter, auth is the GHASH accumulator, tag holds the
+	 * tag or the hash subkey H.
 	 */
 	struct mp_crypto_cipher_mode_s {
-		/** the chosen mode, NULL before init */
+		/** the chosen AEAD, NULL before init */
 		const mp_crypto_cipher_mode_algo_t *algo;
 		/** the caller's started cipher, used block by block */
 		mp_crypto_cipher_t *cipher;
 		/** bytes currently in buf */
 		unsigned int leftover;
-		/** a partial block (CBC padding, CTR/GCM tail) */
+		/** a partial GCM block */
 		uint8_t buf[MP_CRYPTO_MODE_BLOCK_MAX];
-		/** chain value (CBC) or counter (CTR/GCM) */
+		/** GCM counter */
 		uint8_t iv[MP_CRYPTO_MODE_BLOCK_MAX];
-		/** GHASH accumulator (GCM) or keystream (CTR) */
+		/** GHASH accumulator */
 		uint8_t auth[MP_CRYPTO_MODE_BLOCK_MAX];
 		/** GCM tag, or the hash subkey H */
 		uint8_t tag[MP_CRYPTO_MODE_BLOCK_MAX];
 		/** GCM precomputed tag mask E(J0) */
 		uint8_t j0[MP_CRYPTO_MODE_BLOCK_MAX];
-		/** GCM keystream block (CTR over the data) */
+		/** GCM keystream block */
 		uint8_t ks[MP_CRYPTO_MODE_BLOCK_MAX];
 		/** GCM keystream bytes left in ks */
 		unsigned int ksLeft;
-		/** AAD length in bits (GCM) */
-		unsigned long aadLen;
-		/** plaintext/ciphertext length in bits (GCM) */
-		unsigned long ctrLen;
-		/** TRUE for encryption, FALSE for decryption (CBC needs it) */
+		/** AAD length in bytes (GCM). The length block stores this times 8. */
+		uint64_t aadLen;
+		/** ciphertext length in bytes (GCM). The length block stores this times 8. */
+		uint64_t ctrLen;
+		/** TRUE for encryption. GCM streaming accepts only TRUE. */
 		mp_bool_t encrypt;
 		/** GCM phase: 0 = AAD, 1 = data, 2 = done */
 		unsigned int phase;
@@ -103,24 +102,109 @@
 
 	/** @} */
 
-	/** how many modes the build carries */
+	#ifdef SUPPORT_COMMON_CRYPTO_MODE_CBC
+		/**
+		 * CBC state. Confidentiality only: no tag and no associated data.
+		 * A partial block stays in buf and is wiped by mp_crypto_cbc_free();
+		 * it is never emitted. Padding belongs to the caller.
+		 */
+		typedef struct mp_crypto_cbc_s {
+			mp_crypto_cipher_t *cipher;
+			unsigned int leftover;
+			uint8_t buf[MP_CRYPTO_MODE_BLOCK_MAX];
+			uint8_t iv[MP_CRYPTO_MODE_BLOCK_MAX];
+			/** TRUE after encrypt_init, FALSE after decrypt_init */
+			mp_bool_t encrypt;
+		} mp_crypto_cbc_t;
+
+		/** FALSE when the IV is not 16 bytes or the cipher is not started */
+		mp_ret_t mp_crypto_cbc_encrypt_init(mp_crypto_cbc_t *m, mp_crypto_cipher_t *cipher, const void *iv, unsigned int ivlen);
+		mp_ret_t mp_crypto_cbc_decrypt_init(mp_crypto_cbc_t *m, mp_crypto_cipher_t *cipher, const void *iv, unsigned int ivlen);
+		/** whole blocks written; 0 when this context was started for decryption */
+		unsigned int mp_crypto_cbc_encrypt(mp_crypto_cbc_t *m, const void *in, unsigned int inlen, uint8_t *out);
+		/** whole blocks written; 0 when this context was started for encryption */
+		unsigned int mp_crypto_cbc_decrypt(mp_crypto_cbc_t *m, const void *in, unsigned int inlen, uint8_t *out);
+		void mp_crypto_cbc_free(mp_crypto_cbc_t *m);
+	#endif
+
+	#ifdef SUPPORT_COMMON_CRYPTO_MODE_CTR
+		/**
+		 * CTR state. Confidentiality only. Encrypt and decrypt are the same
+		 * XOR of the data with the keystream. No tag and no associated data.
+		 */
+		typedef struct mp_crypto_ctr_s {
+			mp_crypto_cipher_t *cipher;
+			/** keystream bytes still in ks */
+			unsigned int leftover;
+			uint8_t iv[MP_CRYPTO_MODE_BLOCK_MAX];
+			uint8_t ks[MP_CRYPTO_MODE_BLOCK_MAX];
+		} mp_crypto_ctr_t;
+
+		/** FALSE when the IV is not 16 bytes or the cipher is not started */
+		mp_ret_t mp_crypto_ctr_init(mp_crypto_ctr_t *m, mp_crypto_cipher_t *cipher, const void *iv, unsigned int ivlen);
+		unsigned int mp_crypto_ctr_encrypt(mp_crypto_ctr_t *m, const void *in, unsigned int inlen, uint8_t *out);
+		unsigned int mp_crypto_ctr_decrypt(mp_crypto_ctr_t *m, const void *in, unsigned int inlen, uint8_t *out);
+		void mp_crypto_ctr_free(mp_crypto_ctr_t *m);
+	#endif
+
+	/** how many AEAD modes the build carries (GCM; not CBC or CTR) */
 	int mp_crypto_cipher_mode_count(void);
 	const mp_crypto_cipher_mode_algo_t *mp_crypto_cipher_mode_at(int index);
-	/** "CBC", "cbc"...; NULL when the build does not carry it */
+	/** "GCM", "gcm"; NULL when the build does not carry that AEAD */
 	const mp_crypto_cipher_mode_algo_t *mp_crypto_cipher_mode_find(const char *name);
 
-	/** FALSE when name is not in the build, the IV is wrong or the cipher is
-	 *  not started; the mode then wraps the cipher the caller started.
-	 *  encrypt is TRUE for encryption, FALSE for decryption (CBC needs it) */
+	/** FALSE when name is not an AEAD in the build, the nonce is wrong or the
+	 *  cipher is not started. GCM returns FALSE when encrypt is FALSE:
+	 *  streaming decrypt would release plaintext before the tag is checked.
+	 *  Use mp_crypto_gcm_open(). CBC and CTR are not found here. */
 	mp_ret_t mp_crypto_cipher_mode_init(mp_crypto_cipher_mode_t *m, const char *name, mp_crypto_cipher_t *cipher, const void *iv, unsigned int ivlen, mp_bool_t encrypt);
 	/** bytes written to out; processes whole blocks, buffers the tail */
 	unsigned int mp_crypto_cipher_mode_update(mp_crypto_cipher_mode_t *m, const void *in, unsigned int inlen, uint8_t *out);
-	/** bytes of associated data absorbed; 0 on a mode without authentication */
+	/** bytes of associated data absorbed */
 	unsigned int mp_crypto_cipher_mode_aad(mp_crypto_cipher_mode_t *m, const void *aad, unsigned int len);
-	/** bytes written to out (last block), and the tag to tag when AEAD */
+	/** bytes written to out, and the tag */
 	unsigned int mp_crypto_cipher_mode_final(mp_crypto_cipher_mode_t *m, uint8_t *out, uint8_t *tag);
 	/** wipes the mode state; safe on a mode already freed */
 	void mp_crypto_cipher_mode_free(mp_crypto_cipher_mode_t *m);
+
+	#ifdef SUPPORT_COMMON_CRYPTO_MODE_GCM
+		/**
+		 * SP 800-38D plaintext limit: 2^39-256 bits = 2^36-32 bytes.
+		 * That is also 2^32-2 blocks, the last inc32 value that does not wrap.
+		 */
+		#define MP_CRYPTO_GCM_MAX ((((uint64_t)1) << 36) - 32)
+		/** Largest AAD, in bytes, whose bit length still fits the 64-bit GHASH field. */
+		#define MP_CRYPTO_GCM_AAD_MAX (UINT64_MAX / 8)
+
+		/**
+		 * @brief Encrypt and authenticate (GCM)
+		 *
+		 * A (key, iv) pair must never be repeated. This function does not
+		 * generate the nonce; the caller may fill it with mp_crypto_rng_bytes().
+		 * ptlen above MP_CRYPTO_GCM_MAX, or aadlen above MP_CRYPTO_GCM_AAD_MAX,
+		 * returns FALSE before either buffer is read.
+		 */
+		mp_ret_t mp_crypto_gcm_seal(mp_crypto_cipher_t *cipher,
+			const void *iv, unsigned int ivlen,
+			const void *aad, uint64_t aadlen,
+			const void *pt, uint64_t ptlen,
+			uint8_t *ct, uint8_t *tag);
+		/**
+		 * @brief Verify the tag over the ciphertext, then decrypt (GCM)
+		 *
+		 * The plaintext buffer is written only after the tag matches
+		 * (mp_ct_memneq). A mismatch wipes pt and returns FALSE.
+		 * A length over the limit returns FALSE before the buffers are read.
+		 * The 12-byte iv must never be reused with the same key; this
+		 * function does not draw one.
+		 */
+		mp_ret_t mp_crypto_gcm_open(mp_crypto_cipher_t *cipher,
+			const void *iv, unsigned int ivlen,
+			const void *aad, uint64_t aadlen,
+			const void *ct, uint64_t ctlen,
+			const void *tag,
+			uint8_t *pt);
+	#endif
 
 #endif
 #endif
