@@ -36,6 +36,9 @@
 			typedef struct mp_crypto_fuse_s mp_crypto_fuse_t;
 		#endif
 	#endif
+	#ifdef MP_CRYPTO_SCA
+		#include <crypto/mask.h>
+	#endif
 
 	/**
 	 * @defgroup mpCommonHmac
@@ -51,11 +54,26 @@
 		/** NULL before init and after final */
 		const mp_crypto_hash_algo_t *algo;
 
+	#ifdef MP_CRYPTO_SCA
+		/** 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512; 0 when this context is not masked */
+		uint8_t kind;
+
+		/** inner hash after key ^ ipad, Boolean shares */
+		union {
+			mp_crypto_mask_sha1_t sha1;
+			mp_crypto_mask_sha256_t sha256;
+			mp_crypto_mask_sha512_t sha512;
+		} in;
+
+		/** key ^ opad, two shares of one block */
+		uint8_t outer[2][MP_CRYPTO_HASH_BLOCK_MAX];
+	#else
 		/** runs over key ^ ipad, then the message */
 		mp_crypto_hash_t inner;
 
 		/** key ^ opad, one block of algo */
 		uint8_t outer[MP_CRYPTO_HASH_BLOCK_MAX];
+	#endif
 
 	#ifdef MP_ARCH_HMAC
 		mp_bool_t onHardware;
@@ -69,16 +87,40 @@
 
 	/** @} */
 
-	/** hash is a name of HASH, "SHA256"; FALSE when the build does not carry it */
+	/** hash is a name of HASH, "SHA256"; FALSE when the build does not carry it, or under MP_CRYPTO_SCA when the generator has no entropy or the hash is not SHA-1, SHA-256, SHA-384 or SHA-512 */
 	mp_ret_t mp_crypto_hmac_init(mp_crypto_hmac_t *ctx, const char *hash, const void *key, unsigned int keylen);
+	#ifdef MP_CRYPTO_SCA
+		/**
+		 * Same as mp_crypto_hmac_init(). key1 NULL means key0 is raw key bytes, masked
+		 * inside. A key that is already two shares is refreshed in place.
+		 */
+		mp_ret_t mp_crypto_hmac_init_shares(mp_crypto_hmac_t *ctx, const char *hash, uint8_t *key0, uint8_t *key1, unsigned int keylen);
+	#endif
 	/**
 	 * Same as mp_crypto_hmac_init() with the key in an eFuse slot of role MP_CRYPTO_FUSE_HMAC.
 	 * SHA-256 only. FALSE when the build has no fuse block, the slot refuses, or hash is not SHA-256.
 	 */
 	mp_ret_t mp_crypto_hmac_init_fuse(mp_crypto_hmac_t *ctx, const char *hash, const mp_crypto_fuse_t *fuse);
 	void mp_crypto_hmac_update(mp_crypto_hmac_t *ctx, const void *data, unsigned int size);
-	/** writes the tag, the digest size of the hash, and returns that size; wipes the context */
+	#ifdef MP_CRYPTO_SCA
+		/**
+		 * Message shares. in1 NULL means the bytes are public. A generator failure
+		 * wipes the context, and the following final returns 0 without writing a tag.
+		 */
+		void mp_crypto_hmac_update_shares(mp_crypto_hmac_t *ctx, const uint8_t *in0, const uint8_t *in1, unsigned int size);
+		/** Secret message bytes. Masked inside; data is not modified. Same failure rule as update_shares. */
+		void mp_crypto_hmac_update_secret(mp_crypto_hmac_t *ctx, const void *data, unsigned int size);
+	#endif
+	/** writes the tag, the digest size of the hash, and returns that size; wipes the context. Under MP_CRYPTO_SCA returns 0 and writes nothing when the generator has no entropy. */
 	unsigned int mp_crypto_hmac_final(mp_crypto_hmac_t *ctx, uint8_t *tag);
+	#ifdef MP_CRYPTO_SCA
+		/**
+		 * End a MAC into two shares. out1 NULL unmasks into out0: the tag is public.
+		 * HKDF passes both buffers so the PRK stays shared. Returns 0 and writes
+		 * nothing when the context is dead or the generator has no entropy.
+		 */
+		unsigned int mp_crypto_hmac_final_shares(mp_crypto_hmac_t *ctx, uint8_t *out0, uint8_t *out1);
+	#endif
 	/** wipes a context that will not reach mp_crypto_hmac_final() */
 	void mp_crypto_hmac_free(mp_crypto_hmac_t *ctx);
 	/** one shot; 0 when the build does not carry hash */

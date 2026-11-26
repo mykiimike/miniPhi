@@ -22,6 +22,8 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_HASH
 
+#include <crypto/ct.h>
+
 /**
 @defgroup mpCommonHash Hash API
 
@@ -160,7 +162,7 @@ const mp_crypto_hash_algo_t *mp_crypto_hash_find(const char *name) {
 mp_ret_t mp_crypto_hash_init(mp_crypto_hash_t *hash, const char *name) {
 	const mp_crypto_hash_algo_t *algo = mp_crypto_hash_find(name);
 
-	memset(hash, 0, sizeof(*hash));
+	mp_crypto_wipe(hash, sizeof(*hash));
 	if(!algo)
 		return(FALSE);
 	hash->algo = algo;
@@ -211,7 +213,7 @@ unsigned int mp_crypto_hash_digest(mp_crypto_hash_t *hash, uint8_t *digest) {
  * @param[in] hash Context
  */
 void mp_crypto_hash_free(mp_crypto_hash_t *hash) {
-	memset(hash, 0, sizeof(*hash));
+	mp_crypto_wipe(hash, sizeof(*hash));
 }
 
 /**

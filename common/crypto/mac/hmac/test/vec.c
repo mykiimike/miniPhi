@@ -32,6 +32,7 @@
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA512
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA384
 #define SUPPORT_COMMON_CRYPTO_MAC_HMAC
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
@@ -50,6 +51,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include <crypto/ct.h>
+#include "../../../ct/ct.c"
 #include "../../../hash/sha1/sha1.c"
 #include "../../../hash/sha256/sha256.c"
 #undef ROR
@@ -141,6 +144,28 @@ int main(void) {
 	}
 	if(!saw)
 		return(host_fail("hmac no valid"));
+#ifdef MP_CRYPTO_SCA
+	{
+		uint8_t held[64];
+		mp_crypto_hmac_t dead;
+
+		memset(tag, 0xa5, sizeof(tag));
+		test_mask_entropy_fail = 1;
+		if(mp_crypto_hmac_init(&dead, "SHA256", "key", 3) != FALSE)
+			return(host_fail("hmac entropy init"));
+		if(mp_crypto_hmac("SHA256", "key", 3, "abc", 3, tag) != 0 || tag[0] != 0xa5)
+			return(host_fail("hmac entropy shot"));
+		test_mask_entropy_fail = 0;
+		if(mp_crypto_hmac_init(&dead, "SHA256", "key", 3) != TRUE)
+			return(host_fail("hmac entropy recover"));
+		test_mask_entropy_fail = 1;
+		mp_crypto_hmac_update(&dead, "abc", 3);
+		memset(held, 0xa5, sizeof(held));
+		if(mp_crypto_hmac_final(&dead, held) != 0 || held[0] != 0xa5)
+			return(host_fail("hmac entropy update"));
+		test_mask_entropy_fail = 0;
+	}
+#endif
 	for(i = 1; i <= 4; i++) {
 		chunk_hash = hname(i);
 		if(host_chunk(chunk_hash, hblock(i), hsize(i), &ctx, init, update, final, shot))

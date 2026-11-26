@@ -22,6 +22,8 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_SHA384
 
+#include <crypto/ct.h>
+
 /**
 @defgroup mpCommonSha384 SHA-384
 
@@ -83,7 +85,7 @@ void mp_crypto_sha384_final(mp_crypto_sha384_t *ctx, uint8_t digest[MP_CRYPTO_SH
 	else
 #endif
 	mp_crypto_sha512_final(&ctx->raw, digest);
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 }
 
 /**
@@ -103,7 +105,7 @@ void mp_crypto_sha384(const void *data, unsigned int size, uint8_t digest[MP_CRY
 
 #if defined(SUPPORT_COMMON_CRYPTO_SELFTEST) && defined(MP_ARCH_SHA384)
 void mp_crypto_sha384_soft_init(mp_crypto_sha384_t *ctx) {
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 	mp_crypto_sha512_init_iv(&ctx->raw, _sha384_iv, MP_CRYPTO_SHA384_SIZE);
 	ctx->onHardware = NO;
 }

@@ -26,6 +26,7 @@
 #include <string.h>
 
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA256
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/sha256.h>
 #include <hostcrypto.h>
@@ -39,6 +40,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include <crypto/ct.h>
+#include "../../../ct/ct.c"
 #include "../sha256.c"
 
 static void init(void *c) {

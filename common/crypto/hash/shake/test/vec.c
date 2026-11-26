@@ -26,6 +26,7 @@
 #include <string.h>
 
 #define SUPPORT_COMMON_CRYPTO_HASH_SHAKE
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/shake.h>
 #include <hostcrypto.h>
@@ -41,6 +42,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include <crypto/ct.h>
+#include "../../../ct/ct.c"
 #include "../shake.c"
 
 static void i256(void *c) { mp_crypto_sha3_256_init(c); }

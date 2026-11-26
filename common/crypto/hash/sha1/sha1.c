@@ -22,6 +22,8 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_SHA1
 
+#include <crypto/ct.h>
+
 /**
 @defgroup mpCommonSha1 SHA-1
 
@@ -141,6 +143,25 @@ static void _sha1_soft_final(mp_crypto_sha1_t *ctx, uint8_t *digest) {
 		_sha1_store(digest + i * 4, ctx->state[i]);
 }
 
+#ifdef MP_ARCH_SHA1
+/* the engine's blocks so far become the software state; the padding always runs here */
+static void _sha1_leave_hw(mp_crypto_sha1_t *ctx) {
+	uint8_t pending[64];
+	unsigned int used = 0;
+	uint64_t bytes = 0;
+
+	memcpy(ctx->state, _sha1_iv, sizeof(ctx->state));
+	mp_arch_sha1_export(&ctx->hw, ctx->state, &bytes, pending, &used);
+	if(used > sizeof(pending))
+		used = 0;
+	ctx->onHardware = NO;
+	ctx->length = bytes - used;
+	ctx->used = 0;
+	_sha1_soft_update(ctx, pending, used);
+	mp_crypto_wipe(pending, sizeof(pending));
+}
+#endif
+
 /**
  * @brief Start a digest
  *
@@ -165,8 +186,13 @@ void mp_crypto_sha1_init(mp_crypto_sha1_t *ctx) {
 void mp_crypto_sha1_update(mp_crypto_sha1_t *ctx, const void *data, unsigned int size) {
 #ifdef MP_ARCH_SHA1
 	if(ctx->onHardware) {
-		mp_arch_sha1_update(&ctx->hw, data, size);
-		return;
+		unsigned int done = mp_arch_sha1_update(&ctx->hw, data, size);
+
+		if(done >= size)
+			return;
+		_sha1_leave_hw(ctx);
+		data = (const uint8_t *)data + done;
+		size -= done;
 	}
 #endif
 	_sha1_soft_update(ctx, data, size);
@@ -183,13 +209,10 @@ void mp_crypto_sha1_update(mp_crypto_sha1_t *ctx, const void *data, unsigned int
 void mp_crypto_sha1_final(mp_crypto_sha1_t *ctx, uint8_t digest[MP_CRYPTO_SHA1_SIZE]) {
 #ifdef MP_ARCH_SHA1
 	if(ctx->onHardware)
-		mp_arch_sha1_final(&ctx->hw, digest);
-	else
-		_sha1_soft_final(ctx, digest);
-#else
-	_sha1_soft_final(ctx, digest);
+		_sha1_leave_hw(ctx);
 #endif
-	memset(ctx, 0, sizeof(*ctx));
+	_sha1_soft_final(ctx, digest);
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 }
 
 /**
@@ -209,7 +232,7 @@ void mp_crypto_sha1(const void *data, unsigned int size, uint8_t digest[MP_CRYPT
 
 #if defined(SUPPORT_COMMON_CRYPTO_SELFTEST) && defined(MP_ARCH_SHA1)
 void mp_crypto_sha1_soft_init(mp_crypto_sha1_t *ctx) {
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 	memcpy(ctx->state, _sha1_iv, sizeof(ctx->state));
 	ctx->onHardware = NO;
 }

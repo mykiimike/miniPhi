@@ -22,6 +22,7 @@
 #ifdef SUPPORT_COMMON_CRYPTO_MAC_POLY1305
 
 #include "poly1305.h"
+#include <crypto/ct.h>
 #include <string.h>
 
 /**
@@ -33,11 +34,10 @@
 
 A 130-bit prime field MAC. The 32-byte key is r (clamped) || s and is
 one-time: a fresh key per message, never reused. The accumulator is kept
-in five 26-bit limbs (the poly1305-donna layout) and the multiply uses
-64-bit products, so every step is plain arithmetic with no table: the
-MAC is constant time by construction. The only secret is r (s is added
-at the end and never multiplies anything); r drives no branch and no
-index.
+in five 26-bit limbs (the poly1305-donna layout). Every 32x32->64 product
+is mp_ct_mul, so a variable-time long multiply is not used. The final
+choice between h and h-p is mp_ct_select on the high bit of h-p, with no
+early exit. r drives no table index.
 
 @{
 */
@@ -72,20 +72,24 @@ static void _poly1305_block(mp_crypto_poly1305_t *ctx, const uint8_t *m, uint32_
 
 	h0 = ctx->h[0]; h1 = ctx->h[1]; h2 = ctx->h[2]; h3 = ctx->h[3]; h4 = ctx->h[4];
 	r0 = ctx->r[0]; r1 = ctx->r[1]; r2 = ctx->r[2]; r3 = ctx->r[3]; r4 = ctx->r[4];
-	s1 = r1 * 5; s2 = r2 * 5; s3 = r3 * 5; s4 = r4 * 5;
+	/* r is at most 26 bits, so r*5 fits in 32 bits. The 64-bit products go through mp_ct_mul. */
+	s1 = (uint32_t)mp_ct_mul(r1, 5);
+	s2 = (uint32_t)mp_ct_mul(r2, 5);
+	s3 = (uint32_t)mp_ct_mul(r3, 5);
+	s4 = (uint32_t)mp_ct_mul(r4, 5);
 
-	d0 = (uint64_t)h0 * r0 + (uint64_t)h1 * s4 + (uint64_t)h2 * s3 + (uint64_t)h3 * s2 + (uint64_t)h4 * s1;
-	d1 = (uint64_t)h0 * r1 + (uint64_t)h1 * r0 + (uint64_t)h2 * s4 + (uint64_t)h3 * s3 + (uint64_t)h4 * s2;
-	d2 = (uint64_t)h0 * r2 + (uint64_t)h1 * r1 + (uint64_t)h2 * r0 + (uint64_t)h3 * s4 + (uint64_t)h4 * s3;
-	d3 = (uint64_t)h0 * r3 + (uint64_t)h1 * r2 + (uint64_t)h2 * r1 + (uint64_t)h3 * r0 + (uint64_t)h4 * s4;
-	d4 = (uint64_t)h0 * r4 + (uint64_t)h1 * r3 + (uint64_t)h2 * r2 + (uint64_t)h3 * r1 + (uint64_t)h4 * r0;
+	d0 = mp_ct_mul(h0, r0) + mp_ct_mul(h1, s4) + mp_ct_mul(h2, s3) + mp_ct_mul(h3, s2) + mp_ct_mul(h4, s1);
+	d1 = mp_ct_mul(h0, r1) + mp_ct_mul(h1, r0) + mp_ct_mul(h2, s4) + mp_ct_mul(h3, s3) + mp_ct_mul(h4, s2);
+	d2 = mp_ct_mul(h0, r2) + mp_ct_mul(h1, r1) + mp_ct_mul(h2, r0) + mp_ct_mul(h3, s4) + mp_ct_mul(h4, s3);
+	d3 = mp_ct_mul(h0, r3) + mp_ct_mul(h1, r2) + mp_ct_mul(h2, r1) + mp_ct_mul(h3, r0) + mp_ct_mul(h4, s4);
+	d4 = mp_ct_mul(h0, r4) + mp_ct_mul(h1, r3) + mp_ct_mul(h2, r2) + mp_ct_mul(h3, r1) + mp_ct_mul(h4, r0);
 
 	c = (uint32_t)(d0 >> 26); h0 = (uint32_t)d0 & 0x3ffffff;
 	d1 += c; c = (uint32_t)(d1 >> 26); h1 = (uint32_t)d1 & 0x3ffffff;
 	d2 += c; c = (uint32_t)(d2 >> 26); h2 = (uint32_t)d2 & 0x3ffffff;
 	d3 += c; c = (uint32_t)(d3 >> 26); h3 = (uint32_t)d3 & 0x3ffffff;
 	d4 += c; c = (uint32_t)(d4 >> 26); h4 = (uint32_t)d4 & 0x3ffffff;
-	h0 += c * 5; c = h0 >> 26; h0 = h0 & 0x3ffffff;
+	h0 += (uint32_t)mp_ct_mul(c, 5); c = h0 >> 26; h0 = h0 & 0x3ffffff;
 	h1 += c;
 
 	ctx->h[0] = h0; ctx->h[1] = h1; ctx->h[2] = h2; ctx->h[3] = h3; ctx->h[4] = h4;
@@ -110,7 +114,7 @@ mp_ret_t mp_crypto_poly1305_init(mp_crypto_poly1305_t *ctx, const void *key, uns
 	uint32_t t2 = _le32(k + 8);
 	uint32_t t3 = _le32(k + 12);
 
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 	/* r is clamped: clear bits 4..0 of bytes 3,7,11,15 and bits 7..2 of bytes 4,8,12 */
 	ctx->r[0] = t0 & 0x3ffffff;
 	ctx->r[1] = ((t0 >> 26) | (t1 << 6)) & 0x3ffff03;
@@ -190,7 +194,7 @@ unsigned int mp_crypto_poly1305_final(mp_crypto_poly1305_t *ctx, uint8_t *tag) {
 	h2 += c; c = h2 >> 26; h2 = h2 & 0x3ffffff;
 	h3 += c; c = h3 >> 26; h3 = h3 & 0x3ffffff;
 	h4 += c; c = h4 >> 26; h4 = h4 & 0x3ffffff;
-	h0 += c * 5; c = h0 >> 26; h0 = h0 & 0x3ffffff;
+	h0 += (uint32_t)mp_ct_mul(c, 5); c = h0 >> 26; h0 = h0 & 0x3ffffff;
 	h1 += c;
 
 	/* second carry */
@@ -198,25 +202,23 @@ unsigned int mp_crypto_poly1305_final(mp_crypto_poly1305_t *ctx, uint8_t *tag) {
 	h2 += c; c = h2 >> 26; h2 = h2 & 0x3ffffff;
 	h3 += c; c = h3 >> 26; h3 = h3 & 0x3ffffff;
 	h4 += c; c = h4 >> 26; h4 = h4 & 0x3ffffff;
-	h0 += c * 5; c = h0 >> 26; h0 = h0 & 0x3ffffff;
+	h0 += (uint32_t)mp_ct_mul(c, 5); c = h0 >> 26; h0 = h0 & 0x3ffffff;
 	h1 += c;
 
-	/* compute h + -p (g = h - p); if h >= p the top bit of g4 is set */
+	/* g = h - p. Bit 31 of g4 is set when the subtraction wrapped (h < p). */
 	g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3ffffff;
 	g1 = h1 + c; c = g1 >> 26; g1 &= 0x3ffffff;
 	g2 = h2 + c; c = g2 >> 26; g2 &= 0x3ffffff;
 	g3 = h3 + c; c = g3 >> 26; g3 &= 0x3ffffff;
-	g4 = h4 + c - (1 << 26);
+	g4 = h4 + c - (1u << 26);
 
-	/* select h when h < p (g4 negative -> mask all ones), else g */
-	mask = (g4 >> 31) - 1;
-	g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask;
-	mask = ~mask;
-	h0 = (h0 & mask) | g0;
-	h1 = (h1 & mask) | g1;
-	h2 = (h2 & mask) | g2;
-	h3 = (h3 & mask) | g3;
-	h4 = (h4 & mask) | g4;
+	/* masked select: h when h < p, otherwise g. No early exit. */
+	mask = mp_ct_mask(g4 >> 31);
+	h0 = mp_ct_select(mask, h0, g0);
+	h1 = mp_ct_select(mask, h1, g1);
+	h2 = mp_ct_select(mask, h2, g2);
+	h3 = mp_ct_select(mask, h3, g3);
+	h4 = mp_ct_select(mask, h4, g4);
 
 	/* repack to four 32-bit words (drop the top 2 bits: mod 2^128) */
 	h0 = (h0) | (h1 << 26);
@@ -247,7 +249,7 @@ unsigned int mp_crypto_poly1305_final(mp_crypto_poly1305_t *ctx, uint8_t *tag) {
 void mp_crypto_poly1305_free(mp_crypto_poly1305_t *ctx) {
 	if(!ctx)
 		return;
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 }
 
 /**@}*/

@@ -69,8 +69,11 @@
 	/* an arch with a SHA256 accelerator provides these; init returns NO when the block is busy or off, and the context then runs in software */
 	#ifdef MP_ARCH_SHA256
 		mp_bool_t mp_arch_sha256_init(mp_arch_sha256_t *hw);
-		void mp_arch_sha256_update(mp_arch_sha256_t *hw, const uint8_t *data, unsigned int size);
-		void mp_arch_sha256_final(mp_arch_sha256_t *hw, uint8_t digest[MP_CRYPTO_SHA256_SIZE]);
+		/* bytes absorbed; fewer than size when the engine failed, and the context leaves it */
+		unsigned int mp_arch_sha256_update(mp_arch_sha256_t *hw, const uint8_t *data, unsigned int size);
+		/* hands the engine state to software and wipes hw: YES with the chaining value when a block
+		 * was compressed, NO when state is still the IV; bytes counts the pending block too */
+		mp_bool_t mp_arch_sha256_export(mp_arch_sha256_t *hw, uint32_t state[8], uint64_t *bytes, uint8_t block[64], unsigned int *used);
 	#endif
 
 #endif

@@ -26,6 +26,7 @@
 #include <string.h>
 
 #define SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/blake2s.h>
 #include <hostcrypto.h>
@@ -39,6 +40,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include <crypto/ct.h>
+#include "../../../ct/ct.c"
 #include "../blake2s.c"
 
 static const uint8_t *keyed;
@@ -89,6 +92,43 @@ int main(void) {
 	keyed = key;
 	if(host_chunk("blake2s-key", MP_CRYPTO_BLAKE2S_BLOCK, 32, &ctx, init, update, final, shot))
 		return(1);
+#ifdef MP_CRYPTO_SCA
+	{
+		uint8_t k32[32];
+		uint8_t dig2[32];
+		mp_crypto_blake2s_t ctx2;
+
+		test_mask_entropy_fail = 1;
+		keyed = NULL;
+		mp_crypto_blake2s("", 0, dig);
+		if(!host_mem(dig, b2_at(0, 2), 32))
+			return(host_fail("blake2s unkeyed entropy"));
+		memset(k32, 0x5a, sizeof(k32));
+		if(mp_crypto_blake2s_init_key(&ctx, k32, 32) != FALSE)
+			return(host_fail("blake2s entropy init"));
+		memset(dig, 0xa5, sizeof(dig));
+		if(mp_crypto_blake2s_update(&ctx, "abc", 3) != FALSE)
+			return(host_fail("blake2s entropy update"));
+		if(mp_crypto_blake2s_final(&ctx, dig) != FALSE || dig[0] != 0xa5)
+			return(host_fail("blake2s entropy final"));
+		test_mask_entropy_fail = 0;
+		if(mp_crypto_blake2s_init_key(&ctx, k32, 32) != TRUE)
+			return(host_fail("blake2s entropy restore"));
+		test_mask_entropy_fail = 1;
+		if(mp_crypto_blake2s_update(&ctx, "abc", 3) != FALSE)
+			return(host_fail("blake2s entropy absorb"));
+		test_mask_entropy_fail = 0;
+		if(mp_crypto_blake2s_update(&ctx, "abc", 3) != TRUE || mp_crypto_blake2s_final(&ctx, dig) != TRUE)
+			return(host_fail("blake2s entropy resume"));
+		if(mp_crypto_blake2s_init_key(&ctx2, k32, 32) != TRUE)
+			return(host_fail("blake2s entropy resume"));
+		if(mp_crypto_blake2s_update(&ctx2, "abc", 3) != TRUE || mp_crypto_blake2s_final(&ctx2, dig2) != TRUE)
+			return(host_fail("blake2s entropy resume"));
+		if(memcmp(dig, dig2, 32) != 0)
+			return(host_fail("blake2s entropy resume"));
+		host_invalid_n += 2;
+	}
+#endif
 	host_report("blake2s");
 	return(0);
 }

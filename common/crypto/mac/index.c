@@ -75,7 +75,8 @@ static const char *_mp_crypto_mac_after(const char *name, const char *prefix) {
  * @param[in] name "HMAC-" and a hash of the build, or "BLAKE2S"; any case
  * @param[in] key Key bytes
  * @param[in] keylen Key length; BLAKE2s takes at most MP_CRYPTO_BLAKE2S_KEY
- * @return FALSE when the build does not carry name or the key does not fit
+ * @return FALSE when the build does not carry name, the key does not fit,
+ * or the masked MAC cannot start (no mask entropy under MP_CRYPTO_SCA)
  */
 mp_ret_t mp_crypto_mac_init(mp_crypto_mac_t *mac, const char *name, const void *key, unsigned int keylen) {
 	const char *rest;
@@ -98,8 +99,8 @@ mp_ret_t mp_crypto_mac_init(mp_crypto_mac_t *mac, const char *name, const void *
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
 	rest = _mp_crypto_mac_after(name, "BLAKE2S");
 	/* without a key it is a hash, not a MAC */
-	if(rest && !*rest && keylen > 0 && keylen <= MP_CRYPTO_BLAKE2S_KEY) {
-		mp_crypto_blake2s_init_key(&mac->ctx.blake2s, key, keylen);
+	if(rest && !*rest && keylen > 0 && keylen <= MP_CRYPTO_BLAKE2S_KEY
+		&& mp_crypto_blake2s_init_key(&mac->ctx.blake2s, key, keylen) == TRUE) {
 		mac->kind = _MP_CRYPTO_MAC_BLAKE2S;
 		mac->size = MP_CRYPTO_BLAKE2S_SIZE;
 		return(TRUE);
@@ -160,7 +161,8 @@ void mp_crypto_mac_update(mp_crypto_mac_t *mac, const void *data, unsigned int s
  *
  * @param[in] mac Context
  * @param[out] tag At least MP_CRYPTO_MAC_SIZE_MAX bytes, or mp_crypto_mac_size()
- * @return Bytes written, 0 when mac was not started
+ * @return Bytes written, 0 when mac was not started or a masked step
+ * failed; the tag is then not written
  */
 unsigned int mp_crypto_mac_final(mp_crypto_mac_t *mac, uint8_t *tag) {
 	unsigned int size = mac->size;
@@ -168,12 +170,13 @@ unsigned int mp_crypto_mac_final(mp_crypto_mac_t *mac, uint8_t *tag) {
 	switch(mac->kind) {
 #ifdef SUPPORT_COMMON_CRYPTO_MAC_HMAC
 		case _MP_CRYPTO_MAC_HMAC:
-			mp_crypto_hmac_final(&mac->ctx.hmac, tag);
+			size = mp_crypto_hmac_final(&mac->ctx.hmac, tag);
 			break;
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
 		case _MP_CRYPTO_MAC_BLAKE2S:
-			mp_crypto_blake2s_final(&mac->ctx.blake2s, tag);
+			if(mp_crypto_blake2s_final(&mac->ctx.blake2s, tag) != TRUE)
+				size = 0;
 			break;
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_MAC_POLY1305

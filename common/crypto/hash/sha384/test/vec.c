@@ -27,6 +27,7 @@
 
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA512
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA384
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/sha512.h>
 #include <crypto/sha384.h>
@@ -41,6 +42,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include <crypto/ct.h>
+#include "../../../ct/ct.c"
 #include "../../sha512/sha512.c"
 #include "../sha384.c"
 

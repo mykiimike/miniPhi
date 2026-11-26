@@ -22,6 +22,8 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_SHA512
 
+#include <crypto/ct.h>
+
 /**
 @defgroup mpCommonSha512 SHA-512
 
@@ -228,7 +230,7 @@ void mp_crypto_sha512_final(mp_crypto_sha512_t *ctx, uint8_t *digest) {
 #else
 	_sha512_soft_final(ctx, digest);
 #endif
-	memset(ctx, 0, sizeof(*ctx));
+	mp_crypto_wipe(ctx, sizeof(*ctx));
 }
 
 /**

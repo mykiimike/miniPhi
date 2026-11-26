@@ -45,7 +45,7 @@
 	typedef struct mp_crypto_poly1305_s mp_crypto_poly1305_t;
 
 	/** Poly1305 context. The key is one-time: a fresh key per message,
-	 *  never reused. Owned by the caller. */
+	 *  never reused. Owned by the caller. r and s are wiped by final/free. */
 	struct mp_crypto_poly1305_s {
 		/** r, clamped, five 26-bit limbs */
 		uint32_t r[5];

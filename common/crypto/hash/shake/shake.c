@@ -23,6 +23,7 @@
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_SHAKE
 
 #include "shake.h"
+#include <crypto/ct.h>
 #include <string.h>
 
 /**
@@ -67,6 +68,23 @@ static const uint8_t _rot[25] = {
 /* n == 0 is lane (0, 0). A shift of 64 is undefined. */
 #define _ROL(x, n) ((n) ? (((x) << (n)) | ((x) >> (64 - (n)))) : (x))
 
+/* x and y are 0..4. A remainder by 5 is a long multiply (0xcccccccd) on
+ * Cortex-M3; these tables are that remainder. */
+#define _LANE(x, y) ((unsigned)(x) + ((unsigned)(y) << 2) + (unsigned)(y))
+
+static const uint8_t _xp1[5] = { 1, 2, 3, 4, 0 };
+static const uint8_t _xp2[5] = { 2, 3, 4, 0, 1 };
+static const uint8_t _xm1[5] = { 4, 0, 1, 2, 3 };
+
+/* (2*x + 3*y) mod 5. Row x, column y. */
+static const uint8_t _pi[5][5] = {
+	{ 0, 3, 1, 4, 2 },
+	{ 2, 0, 3, 1, 4 },
+	{ 4, 2, 0, 3, 1 },
+	{ 1, 4, 2, 0, 3 },
+	{ 3, 1, 4, 2, 0 },
+};
+
 static void _keccak_f1600(uint64_t *a) {
 	unsigned int r, x, y;
 	uint64_t c[5], d[5], t[25], p[5];
@@ -75,22 +93,22 @@ static void _keccak_f1600(uint64_t *a) {
 		for(x = 0; x < 5; x++)
 			c[x] = a[x] ^ a[x+5] ^ a[x+10] ^ a[x+15] ^ a[x+20];
 		for(x = 0; x < 5; x++)
-			d[x] = c[(x+4) % 5] ^ _ROL(c[(x+1) % 5], 1);
+			d[x] = c[_xm1[x]] ^ _ROL(c[_xp1[x]], 1);
 		for(x = 0; x < 5; x++)
 			for(y = 0; y < 5; y++)
-				a[x+5*y] ^= d[x];
+				a[_LANE(x, y)] ^= d[x];
 		/* rho + pi */
 		for(x = 0; x < 5; x++)
 			for(y = 0; y < 5; y++)
-				t[y + 5*((2*x+3*y) % 5)] = _ROL(a[x+5*y], _rot[x+5*y]);
+				t[_LANE(y, _pi[x][y])] = _ROL(a[_LANE(x, y)], _rot[_LANE(x, y)]);
 		for(x = 0; x < 5; x++)
 			for(y = 0; y < 5; y++)
-				a[x+5*y] = t[x+5*y];
+				a[_LANE(x, y)] = t[_LANE(x, y)];
 		/* chi */
 		for(y = 0; y < 5; y++) {
-			for(x = 0; x < 5; x++) p[x] = a[x+5*y];
+			for(x = 0; x < 5; x++) p[x] = a[_LANE(x, y)];
 			for(x = 0; x < 5; x++)
-				a[x+5*y] = p[x] ^ ((~p[(x+1) % 5]) & p[(x+2) % 5]);
+				a[_LANE(x, y)] = p[x] ^ ((~p[_xp1[x]]) & p[_xp2[x]]);
 		}
 		/* iota */
 		a[0] ^= _rc[r];
@@ -172,6 +190,7 @@ void mp_crypto_sha3_256_update(mp_crypto_sha3_256_t *c, const void *data, unsign
 void mp_crypto_sha3_256_final(mp_crypto_sha3_256_t *c, uint8_t *digest) {
 	mp_crypto_keccak_pad(c);
 	memcpy(digest, c->a, 32);
+	mp_crypto_wipe(c, sizeof(*c));
 }
 void mp_crypto_sha3_256(const void *in, unsigned int len, uint8_t *out) {
 	mp_crypto_sha3_256_t c;
@@ -187,6 +206,7 @@ void mp_crypto_sha3_512_update(mp_crypto_sha3_512_t *c, const void *data, unsign
 void mp_crypto_sha3_512_final(mp_crypto_sha3_512_t *c, uint8_t *digest) {
 	mp_crypto_keccak_pad(c);
 	memcpy(digest, c->a, 64);
+	mp_crypto_wipe(c, sizeof(*c));
 }
 void mp_crypto_sha3_512(const void *in, unsigned int len, uint8_t *out) {
 	mp_crypto_sha3_512_t c;
@@ -207,6 +227,7 @@ void mp_crypto_shake128(uint8_t *out, unsigned int outlen, const void *in, unsig
 	mp_crypto_shake128_absorb(&c, in, inlen);
 	mp_crypto_shake128_finalize(&c);
 	mp_crypto_shake128_squeeze(&c, out, outlen);
+	mp_crypto_wipe(&c, sizeof(c));
 }
 
 /* ---- SHAKE-256 --------------------------------------------------------- */
@@ -221,6 +242,7 @@ void mp_crypto_shake256(uint8_t *out, unsigned int outlen, const void *in, unsig
 	mp_crypto_shake256_absorb(&c, in, inlen);
 	mp_crypto_shake256_finalize(&c);
 	mp_crypto_shake256_squeeze(&c, out, outlen);
+	mp_crypto_wipe(&c, sizeof(c));
 }
 
 /**@}*/

@@ -33,6 +33,7 @@
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA384
 #define SUPPORT_COMMON_CRYPTO_MAC_HMAC
 #define SUPPORT_COMMON_CRYPTO_KDF_HKDF
+#define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
@@ -52,6 +53,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include <crypto/ct.h>
+#include "../../../ct/ct.c"
 #include "../../../hash/sha1/sha1.c"
 #include "../../../hash/sha256/sha256.c"
 #undef ROR
@@ -108,6 +111,21 @@ int main(void) {
 	}
 	if(mp_crypto_hkdf("SHA256", NULL, 0, "ikm", 3, NULL, 0, out, 255u * 32 + 1) != 0)
 		return(host_fail("hkdf limit"));
+#ifdef MP_CRYPTO_SCA
+	{
+		uint8_t prk[32];
+		uint8_t okm[32];
+
+		memset(prk, 0xa5, sizeof(prk));
+		memset(okm, 0xa5, sizeof(okm));
+		test_mask_entropy_fail = 1;
+		if(mp_crypto_hkdf_extract("SHA256", "salt", 4, "ikm", 3, prk) != 0 || prk[0] != 0xa5)
+			return(host_fail("hkdf entropy extract"));
+		if(mp_crypto_hkdf("SHA256", "salt", 4, "ikm", 3, "info", 4, okm, 32) != 0 || okm[0] != 0xa5)
+			return(host_fail("hkdf entropy"));
+		test_mask_entropy_fail = 0;
+	}
+#endif
 	host_report("hkdf");
 	return(0);
 }
