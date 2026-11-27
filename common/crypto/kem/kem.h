@@ -170,6 +170,31 @@
 		#define MP_CRYPTO_KEM_COINS_MAX MP_CRYPTO_RSAKEM_COINS
 	#endif
 
+	#if defined(SUPPORT_COMMON_CRYPTO_KEM_FRODO) && (MP_CRYPTO_FRODO_PRIV > MP_CRYPTO_KEM_PRIV_MAX)
+		#undef MP_CRYPTO_KEM_PRIV_MAX
+		#define MP_CRYPTO_KEM_PRIV_MAX MP_CRYPTO_FRODO_PRIV
+	#endif
+	#if defined(SUPPORT_COMMON_CRYPTO_KEM_FRODO) && (MP_CRYPTO_FRODO_PUB > MP_CRYPTO_KEM_PUB_MAX)
+		#undef MP_CRYPTO_KEM_PUB_MAX
+		#define MP_CRYPTO_KEM_PUB_MAX MP_CRYPTO_FRODO_PUB
+	#endif
+	#if defined(SUPPORT_COMMON_CRYPTO_KEM_FRODO) && (MP_CRYPTO_FRODO_CT > MP_CRYPTO_KEM_CT_MAX)
+		#undef MP_CRYPTO_KEM_CT_MAX
+		#define MP_CRYPTO_KEM_CT_MAX MP_CRYPTO_FRODO_CT
+	#endif
+	#if defined(SUPPORT_COMMON_CRYPTO_KEM_FRODO) && (MP_CRYPTO_FRODO_SS > MP_CRYPTO_KEM_SS_MAX)
+		#undef MP_CRYPTO_KEM_SS_MAX
+		#define MP_CRYPTO_KEM_SS_MAX MP_CRYPTO_FRODO_SS
+	#endif
+	#if defined(SUPPORT_COMMON_CRYPTO_KEM_FRODO) && (MP_CRYPTO_FRODO_SEED > MP_CRYPTO_KEM_SEED_MAX)
+		#undef MP_CRYPTO_KEM_SEED_MAX
+		#define MP_CRYPTO_KEM_SEED_MAX MP_CRYPTO_FRODO_SEED
+	#endif
+	#if defined(SUPPORT_COMMON_CRYPTO_KEM_FRODO) && (MP_CRYPTO_FRODO_COINS > MP_CRYPTO_KEM_COINS_MAX)
+		#undef MP_CRYPTO_KEM_COINS_MAX
+		#define MP_CRYPTO_KEM_COINS_MAX MP_CRYPTO_FRODO_COINS
+	#endif
+
 	typedef struct mp_crypto_kem_algo_s mp_crypto_kem_algo_t;
 
 	/** one algorithm of the build */
@@ -185,14 +210,24 @@
 		unsigned int seedSize;
 		unsigned int coinsSize;
 
-		mp_ret_t (*keypair)(const void *seed, unsigned int seedlen, void *priv, void *pub);
-		unsigned int (*encaps)(const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct);
-		mp_bool_t (*decaps)(const void *priv, const void *ct, unsigned int ctlen, uint8_t *ss);
+		/*
+		 * Every buffer has a size. pub, priv and ct are inputs of exactly
+		 * pubSize, privSize and ctSize bytes; an output buffer holds at least
+		 * the algorithm's size. Otherwise nothing is written and the call
+		 * returns FALSE, 0 or NO. decaps takes priv writable: with
+		 * MP_CRYPTO_SCA a masked key gets new shares at every call. An
+		 * algorithm with no masked key only reads it.
+		 */
+		mp_ret_t (*keypair)(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize);
+		unsigned int (*encaps)(const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
+		mp_bool_t (*decaps)(void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 		/**
 		 * Fuse path of decapsulation. wrapped is that algorithm's blob.
 		 * YES and a shared secret, or NO when this series has no such accelerator.
 		 */
-		mp_bool_t (*decaps_fuse)(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss);
+		mp_bool_t (*decaps_fuse)(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
+		/** Encapsulation that draws its own coins. NULL: the dispatcher draws coinsSize bytes. */
+		unsigned int (*encaps_rng)(const void *pub, unsigned int publen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	};
 
 	/** @} */
@@ -202,23 +237,40 @@
 	/** "MLKEM", "ml-kem"...; NULL when the build does not carry it */
 	const mp_crypto_kem_algo_t *mp_crypto_kem_find(const char *name);
 
-	/** FALSE when name is unknown or the seed is too short */
-	mp_ret_t mp_crypto_kem_keypair(const char *name, const void *seed, unsigned int seedlen, void *priv, void *pub);
+	/**
+	 * FALSE when name is unknown, the seed is too short, or privsize or
+	 * pubsize is below the algorithm's size.
+	 */
+	mp_ret_t mp_crypto_kem_keypair(const char *name, const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize);
 	/**
 	 * Ciphertext bytes written into ct, or 0. ss receives ssSize bytes.
 	 * coins is the algorithm's explicit randomness, so a test can replay it.
+	 * 0 also when publen is not pubSize or sssize, ctsize is short.
 	 */
-	unsigned int mp_crypto_kem_encaps(const char *name, const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct);
+	unsigned int mp_crypto_kem_encaps(const char *name, const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/**
-	 * YES when ct has the algorithm's length. ss is always written in that case.
-	 * A ciphertext that fails the check still returns YES: ss is then the rejection
-	 * secret, and the work does not depend on which one it was.
+	 * mp_crypto_kem_encaps() with coins from the RNG: the caller never holds
+	 * them. ML-KEM, FrodoKEM and HQC keep them in shares under
+	 * MP_CRYPTO_SCA_ENCAPS. 0 also when the draw fails or the build has no RNG.
 	 */
-	mp_bool_t mp_crypto_kem_decaps(const char *name, const void *priv, const void *ct, unsigned int ctlen, uint8_t *ss);
+	unsigned int mp_crypto_kem_encaps_rng(const char *name, const void *pub, unsigned int publen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
+	/**
+	 * YES when priv and ct have the algorithm's lengths and sssize is enough.
+	 * ss is always written in that case. A ciphertext that fails the check
+	 * still returns YES: ss is then the rejection secret, and the work does
+	 * not depend on which one it was.
+	 */
+	mp_bool_t mp_crypto_kem_decaps(const char *name, void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
+	/**
+	 * mp_crypto_kem_decaps() on a copy: priv is copied to priv_out, which
+	 * receives the refreshed key, and priv is never written. For two
+	 * persistent slots: switch to priv_out only after YES.
+	 */
+	mp_bool_t mp_crypto_kem_decaps_to(const char *name, const void *priv, unsigned int privlen, void *priv_out, unsigned int privoutsize, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	/**
 	 * Shared secret from a fuse slot. An algorithm with no accelerator prints once and returns NO.
 	 */
-	mp_bool_t mp_crypto_kem_decaps_fuse(const char *name, const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss);
+	mp_bool_t mp_crypto_kem_decaps_fuse(const char *name, const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 
 	#ifdef SUPPORT_COMMON_CRYPTO_KDF_HKDF
 		/** five bytes: "KEM" and the two-byte identifier */

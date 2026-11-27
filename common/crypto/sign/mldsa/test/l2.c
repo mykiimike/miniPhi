@@ -27,6 +27,7 @@
 
 #define SUPPORT_COMMON_CRYPTO_HASH_SHAKE
 #define SUPPORT_COMMON_CRYPTO_LOCK
+#define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_SIGN_MLDSA
 #ifndef MP_CRYPTO_MLDSA_LEVEL
 #define MP_CRYPTO_MLDSA_LEVEL 2
@@ -34,6 +35,7 @@
 #include <mp.h>
 #include <crypto/shake.h>
 #include <crypto/lock.h>
+#include <crypto/ct.h>
 #include <crypto/mldsa.h>
 #include <hostcrypto.h>
 
@@ -45,6 +47,7 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include "../../../ct/ct.c"
 #include "../../../hash/shake/shake.c"
 #include "../../../lock/lock.c"
 #include "../mldsa.c"

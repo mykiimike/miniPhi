@@ -24,6 +24,9 @@
 
 #include "mldsa.h"
 #include <string.h>
+#ifdef MP_CRYPTO_SCA
+#include <crypto/mask.h>
+#endif
 
 /**
 @defgroup mpCommonMldsa ML-DSA
@@ -37,109 +40,149 @@ selects ML-DSA-44, ML-DSA-65 or ML-DSA-87. The modulus q = 8380417, the
 ring is Z_q[x]/(x^256+1) and the NTT root is zeta = 1753. Keys and
 signatures are fixed-length byte strings (see mldsa.h for the sizes).
 
-Constant time with respect to the secret: the NTT and the modular reductions
-are fixed functions of the full state, the rejection-sampling loop selects
-between accept and reject with arithmetic masks rather than branches, and no
-branch, table index or memory address is ever derived from a secret. The
-public seed, the message and the signature are public, so data-dependent
-timing on them is acceptable. This implementation signs deterministically
-(rnd = 0), which is interoperable. One operation at a time; the page only
-verifies a stored signature.
+Signing reduces with Montgomery multiplication and branch-free Power2Round,
+Decompose and norm checks, so those steps do not branch on a secret
+coefficient. The rejection decision is public. ExpandA, the zeta table and
+SampleInBall follow public data and may take variable time. Whether the
+compiled code keeps that shape depends on the target. mp_crypto_mldsa_sign()
+is hedged: rnd comes from the RNG when that module is linked and
+MP_CRYPTO_MLDSA_DETERMINISTIC is off, and is 0 otherwise.
+mp_crypto_mldsa_sign_rnd() takes the 32-byte rnd. One operation at a time;
+the page only verifies a stored signature. With MP_CRYPTO_SCA the stored
+key and both key generation and signing run on two shares (see
+_mldsa_sign_sca and _mldsa_keypair_sca). s1, s2, t0, y and w stay
+arithmetic shares modulo q. A missing mask entropy returns 0 or FALSE
+without writing. HighBits(w) stays shared through the hash that builds c~.
+c~ is opened after that hash. An accepted iteration puts it in the
+signature; a rejected iteration reveals only the hash. A successful
+signature writes the refreshed shares back once.
 
 @{
 */
 
 /* ---- field arithmetic over Z_q ---------------------------------------- *
- * Plain 64-bit modular arithmetic: a, b < q < 2^23 so a*b < 2^46 fits in a
- * uint64_t, and the remainder is one division. Portable to Cortex-M3 (the
- * 64-bit helpers are libgcc routines) and constant-time enough for verify;
- * signing runs on the host. */
+ * -q^{-1} mod 2^32. _redc(x) = x * 2^{-32} mod q, in [0, 2q) for x < q*2^32.
+ * _R2 = 2^64 mod q brings that back to x mod q. */
 
 #define _Q      8380417
-#define _DEXP   8192          /* 2^MP_CRYPTO_MLDSA_D */
-#define _DHALF  4096          /* 2^(MP_CRYPTO_MLDSA_D-1) */
+#define _QINV   58728449u          /* q^{-1} mod 2^32 */
+#define _QINVN  (0u - _QINV)       /* -q^{-1} mod 2^32, for unsigned REDC */
+#define _R2     2365951
 
-static uint32_t _modq(uint64_t x) { return (uint32_t)(x % _Q); }
+static uint32_t _redc(uint64_t a) {
+	uint32_t m = (uint32_t)mp_ct_mul((uint32_t)a, _QINVN);
+	uint64_t t = mp_ct_mul(m, (uint32_t)_Q);
 
-static uint32_t _mulmod(uint32_t a, uint32_t b) { return _modq((uint64_t)a * b); }
+	return((uint32_t)((a + t) >> 32));
+}
 
-/* residue of a (possibly negative) centered coefficient, in [0,q). */
+/* x < q^2. */
+static uint32_t _modq(uint64_t x) {
+	uint32_t r = _redc(x);
+	uint32_t s = _redc(mp_ct_mul(r, _R2));
+
+	s -= mp_ct_mask(mp_ct_ge(s, _Q)) & (uint32_t)_Q;
+	s -= mp_ct_mask(mp_ct_ge(s, _Q)) & (uint32_t)_Q;
+	return(s);
+}
+
+static uint32_t _mulmod(uint32_t a, uint32_t b) {
+	return(_modq(mp_ct_mul(a, b)));
+}
+
+/* x in [-2q, 2q). */
 static uint32_t _modq_i(int32_t x) {
-	int64_t v = (int64_t)x % (int64_t)_Q;
-	if(v < 0) v += (int64_t)_Q;
-	return (uint32_t)v;
+	uint32_t neg = (uint32_t)x >> 31;
+
+	x += (int32_t)(mp_ct_mask(neg) & (uint32_t)_Q);
+	neg = (uint32_t)x >> 31;
+	x += (int32_t)(mp_ct_mask(neg) & (uint32_t)_Q);
+	x -= (int32_t)(mp_ct_mask(mp_ct_ge((uint32_t)x, _Q)) & (uint32_t)_Q);
+	return((uint32_t)x);
 }
 
 static uint32_t _addmod(uint32_t a, uint32_t b) {
 	uint32_t r = a + b;
-	if(r >= _Q) r -= _Q;
-	return r;
+
+	return(r - (mp_ct_mask(mp_ct_ge(r, _Q)) & (uint32_t)_Q));
 }
 
 static uint32_t _submod(uint32_t a, uint32_t b) {
-	return _addmod(a, _Q - b);
+	return(_addmod(a, _Q - b));
 }
 
 static uint32_t _powmod(uint32_t base, uint32_t exp) {
-	uint64_t r = 1, b = base;
+	uint32_t r = 1, b = base;
+
 	while(exp) {
-		if(exp & 1) r = r * b % _Q;
-		b = b * b % _Q;
+		if(exp & 1)
+			r = _mulmod(r, b);
+		b = _mulmod(b, b);
 		exp >>= 1;
 	}
-	return (uint32_t)r;
+	return(r);
 }
 
-/* centered residue in (-q/2, q/2]. */
+/* a in (-q, 2q) -> (-q/2, q/2]. */
 static int32_t _cmod(int32_t a) {
-	a %= (int32_t)_Q;
-	if(a > (int32_t)(_Q / 2)) a -= (int32_t)_Q;
-	return a;
+	uint32_t neg = (uint32_t)a >> 31;
+
+	a += (int32_t)(mp_ct_mask(neg) & (uint32_t)_Q);
+	a -= (int32_t)(mp_ct_mask(mp_ct_ge((uint32_t)a, _Q)) & (uint32_t)_Q);
+	a -= (int32_t)(mp_ct_mask(mp_ct_ge((uint32_t)a, _Q / 2 + 1)) & (uint32_t)_Q);
+	return(a);
 }
 
 /* ---- rounding helpers (FIPS 204 §7.4) --------------------------------- *
- * Operate on values that may be secret during signing, so the boundary case
- * in Decompose and the comparison in MakeHint use arithmetic, not branches. */
+ * r is a standard representative in [0, q). */
 
 /* 2*gamma2 divides q-1: level 2 -> 190464, level 3/5 -> 523776. */
 #define _G2   (2 * MP_CRYPTO_MLDSA_GAMMA2)
 /* m = (q-1)/(2*gamma2): the number of high-bit buckets. level 2 -> 44, else 16. */
 #define _HM   ((_Q - 1) / _G2)
 
-static void _power2round(uint32_t r, uint32_t *r1, int32_t *t0) {
-	uint32_t rp = _modq(r);
-	uint32_t r0 = rp & (_DEXP - 1);        /* rp mod 2^d, in [0, 2^d) */
-	uint32_t hi = rp >> MP_CRYPTO_MLDSA_D;        /* floor(rp / 2^d) */
-	/* r0 = rp mod± 2^d  (centered into (-2^(d-1), 2^(d-1)]); r1 = (rp - r0)/2^d */
-	if(r0 > (uint32_t)(1u << (MP_CRYPTO_MLDSA_D - 1))) {
-		r0 -= _DEXP;
-		hi  += 1;
-	}
-	*r1 = hi;
-	*t0 = (int32_t)r0;
+static void _power2round(uint32_t r, uint32_t *r1, int32_t *r0) {
+	int32_t a = (int32_t)r;
+	int32_t a1 = (a + (1 << (MP_CRYPTO_MLDSA_D - 1)) - 1) >> MP_CRYPTO_MLDSA_D;
+
+	*r1 = (uint32_t)a1;
+	*r0 = a - (a1 << MP_CRYPTO_MLDSA_D);
 }
 
 static void _decompose(uint32_t r, uint32_t *r1, int32_t *r0) {
-	uint32_t rp = _modq(r);
-	int32_t lo = (int32_t)(rp % _G2);
-	if(lo > (int32_t)MP_CRYPTO_MLDSA_GAMMA2) lo -= (int32_t)_G2;   /* centered (-g2, g2] */
-	/* rp - lo mod q (handles negative lo) */
-	uint32_t diff = _submod(rp, _modq_i(lo));
-	if(diff == (uint32_t)(_Q - 1)) {
-		*r1 = 0;
-		*r0 = lo - 1;
-	} else {
-		*r1 = diff / _G2;
-		*r0 = lo;
-	}
+	int32_t a = (int32_t)r;
+	int32_t a1 = (a + 127) >> 7;
+	int32_t a0;
+	int32_t over;
+
+#if MP_CRYPTO_MLDSA_GAMMA2 == (MP_CRYPTO_MLDSA_Q - 1) / 88
+	a1 = (int32_t)((mp_ct_mul((uint32_t)a1, 11275u) + ((uint64_t)1 << 23)) >> 24);
+	a1 = (int32_t)((uint32_t)a1 & ~mp_ct_mask(mp_ct_ge((uint32_t)a1, 44)));
+#elif MP_CRYPTO_MLDSA_GAMMA2 == (MP_CRYPTO_MLDSA_Q - 1) / 32
+	a1 = (int32_t)((mp_ct_mul((uint32_t)a1, 1025u) + ((uint64_t)1 << 21)) >> 22);
+	a1 &= 15;
+#else
+#error "gamma2"
+#endif
+	a0 = a - (int32_t)mp_ct_mul((uint32_t)a1, (uint32_t)_G2);
+	over = (int32_t)((_Q - 1) / 2) - a0;
+	a0 -= (int32_t)(mp_ct_mask((uint32_t)over >> 31) & (uint32_t)_Q);
+	*r1 = (uint32_t)a1;
+	*r0 = a0;
 }
 
+#ifdef MP_CRYPTO_SCA
+__attribute__((unused))
+#endif
 static uint32_t _highbits(uint32_t r) {
 	uint32_t h; int32_t l;
 	_decompose(r, &h, &l);
 	return h;
 }
 
+#ifdef MP_CRYPTO_SCA
+__attribute__((unused))
+#endif
 static int32_t _lowbits(uint32_t r) {
 	uint32_t h; int32_t l;
 	_decompose(r, &h, &l);
@@ -147,6 +190,9 @@ static int32_t _lowbits(uint32_t r) {
 }
 
 /* MakeHint(u, r): 1 iff adding u to r changes the high bits. Constant time. */
+#ifdef MP_CRYPTO_SCA
+__attribute__((unused))
+#endif
 static uint32_t _makehint(int32_t u, uint32_t r) {
 	uint32_t h1 = _highbits(r);
 	uint32_t h2 = _highbits(_modq_i((int32_t)((int64_t)r + u)));
@@ -354,7 +400,8 @@ static int32_t _coeff3(uint8_t b0, uint8_t b1, uint8_t b2) {
  * -1 is a legal coefficient, so it cannot be the reject signal. */
 static int32_t _coeffhalf(uint8_t b) {
 	if(MP_CRYPTO_MLDSA_ETA == 2) {
-		if(b < 15) return 2 - (int32_t)(b % 5);
+		/* b mod 5 for b < 15 without a divide or long multiply: the nibble is a secret coefficient */
+		if(b < 15) return 2 - (int32_t)(b - 5u * (((uint32_t)b * 13u) >> 6));
 		return 100;
 	}
 	if(MP_CRYPTO_MLDSA_ETA == 4) {
@@ -394,6 +441,7 @@ static void _rejboundedpoly(int32_t *a, const uint8_t *seed) {
 		if(z0 <= (int32_t)MP_CRYPTO_MLDSA_ETA) a[i++] = z0;
 		if(z1 <= (int32_t)MP_CRYPTO_MLDSA_ETA && i < MP_CRYPTO_MLDSA_N) a[i++] = z1;
 	}
+	mp_crypto_wipe(&ctx, sizeof(ctx));
 }
 
 /* ExpandA: k x l matrix of NTT polys from rho (32 bytes). */
@@ -425,10 +473,14 @@ static void _expandS(int32_t *s1, int32_t *s2, const uint8_t *rhop) {
 		seed[65] = (uint8_t)(r >> 8);
 		_rejboundedpoly(&s2[i * MP_CRYPTO_MLDSA_N], seed);
 	}
+	mp_crypto_wipe(seed, sizeof(seed));
 }
 
 /* ExpandMask: y (l polys) in [-(gamma1-1), gamma1].
  * seed = rho'' || uint16le(k + i). The bytes are BitPack's, gamma1 - coeff. */
+#ifdef MP_CRYPTO_SCA
+__attribute__((unused))
+#endif
 static void _expandmask(int32_t *y, const uint8_t *rhopp, unsigned int k) {
 	uint8_t seed[66];
 	uint8_t buf[640];
@@ -446,6 +498,8 @@ static void _expandmask(int32_t *y, const uint8_t *rhopp, unsigned int k) {
 		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
 			y[i * MP_CRYPTO_MLDSA_N + n] = 1 - y[i * MP_CRYPTO_MLDSA_N + n];
 	}
+	mp_crypto_wipe(seed, sizeof(seed));
+	mp_crypto_wipe(buf, sizeof(buf));
 }
 
 /* SampleInBall: poly with tau coefficients in {-1,1}, rest 0, from c~ (hash). */
@@ -465,6 +519,8 @@ static void _sampleinball(int32_t *c, const uint8_t *seed, unsigned int slen) {
 		int32_t sign = 1 - 2 * (int32_t)((s[bit >> 3] >> (bit & 7)) & 1);
 		c[b] = sign;
 	}
+	mp_crypto_wipe(&ctx, sizeof(ctx));
+	mp_crypto_wipe(s, sizeof(s));
 }
 
 /* ---- key / signature encoding (FIPS 204 Alg 22–28) -------------------- */
@@ -539,6 +595,8 @@ static void _skdecode(uint8_t *rho, uint8_t *K, uint8_t *tr,
 
 static void _sigencode(uint8_t *sig, const uint8_t *chat,
 		const int32_t *z, const int32_t (*h)[MP_CRYPTO_MLDSA_N]) {
+	mp_ct_public_mem(z, sizeof(int32_t) * MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N);
+	mp_ct_public_mem(h, sizeof(int32_t) * MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N);
 	memcpy(sig, chat, MP_CRYPTO_MLDSA_CHASH);
 	uint8_t *p = sig + MP_CRYPTO_MLDSA_CHASH;
 	for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
@@ -550,6 +608,7 @@ static void _sigencode(uint8_t *sig, const uint8_t *chat,
 			tmp[n] = 1 - z[i * MP_CRYPTO_MLDSA_N + n];
 		_bitpack(p, tmp, MP_CRYPTO_MLDSA_GAMMA1 - 1, MP_CRYPTO_MLDSA_GAMMA1);
 		p += _ZBYTES;
+		mp_crypto_wipe(tmp, sizeof(tmp));
 	}
 	_hintbitpack(p, h);
 }
@@ -591,6 +650,8 @@ static void _h_seed(uint8_t *rho, uint8_t *rhop, uint8_t *K, const uint8_t *xi) 
 	memcpy(rho, out, 32);
 	memcpy(rhop, out + 32, 64);
 	memcpy(K, out + 96, 32);
+	mp_crypto_wipe(seed, sizeof(seed));
+	mp_crypto_wipe(out, sizeof(out));
 }
 
 /* mu = H(BytesToBits(tr) || M', 64); M' bytes = 0x00 || len(ctx) || ctx || M.
@@ -604,19 +665,22 @@ static void _h_mu(uint8_t *mu, const uint8_t *tr, const uint8_t *msg, unsigned i
 	mp_crypto_shake256_absorb(&ctx, msg, mlen);
 	mp_crypto_shake256_finalize(&ctx);
 	mp_crypto_shake256_squeeze(&ctx, mu, 64);
+	mp_crypto_wipe(&ctx, sizeof(ctx));
 }
 
-/* rho'' = H(K || rnd || mu, 64); deterministic signing uses rnd = 0^32. */
-static void _h_rhopp(uint8_t *rhopp, const uint8_t *K, const uint8_t *mu) {
+/* rho'' = H(K || rnd || mu, 64). */
+#ifdef MP_CRYPTO_SCA
+__attribute__((unused))
+#endif
+static void _h_rhopp(uint8_t *rhopp, const uint8_t *K, const uint8_t *rnd, const uint8_t *mu) {
 	mp_crypto_shake256_t ctx;
 	mp_crypto_shake256_init(&ctx);
 	mp_crypto_shake256_absorb(&ctx, K, 32);
-	uint8_t rnd[32];
-	memset(rnd, 0, 32);
 	mp_crypto_shake256_absorb(&ctx, rnd, 32);
 	mp_crypto_shake256_absorb(&ctx, mu, 64);
 	mp_crypto_shake256_finalize(&ctx);
 	mp_crypto_shake256_squeeze(&ctx, rhopp, 64);
+	mp_crypto_wipe(&ctx, sizeof(ctx));
 }
 
 /* c~ = H(mu || w1Encode(w1), ceil(lambda/4)). FIPS 204. */
@@ -627,6 +691,7 @@ static void _h_chat(uint8_t *chat, const uint8_t *mu, const uint8_t *w1bytes, un
 	mp_crypto_shake256_absorb(&ctx, w1bytes, w1len);
 	mp_crypto_shake256_finalize(&ctx);
 	mp_crypto_shake256_squeeze(&ctx, chat, MP_CRYPTO_MLDSA_CHASH);
+	mp_crypto_wipe(&ctx, sizeof(ctx));
 }
 
 /* ---- matrix-vector product in the NTT domain ------------------------- *
@@ -639,59 +704,78 @@ static void _matvec_ntt(uint32_t *out, const uint32_t *Ahat, const uint32_t *vha
 			uint32_t tmp[MP_CRYPTO_MLDSA_N];
 			_pmul(tmp, &Ahat[(i * MP_CRYPTO_MLDSA_L + j) * MP_CRYPTO_MLDSA_N], &vhat[j * MP_CRYPTO_MLDSA_N]);
 			_padd(acc, acc, tmp);
+			mp_crypto_wipe(tmp, sizeof(tmp));
 		}
 		memcpy(&out[i * MP_CRYPTO_MLDSA_N], acc, MP_CRYPTO_MLDSA_N * sizeof(uint32_t));
+		mp_crypto_wipe(acc, sizeof(acc));
 	}
 }
 
-static mp_ret_t _mldsa_keypair_locked(const void *seed, unsigned int seedlen, void *priv, void *pub) {
-	if(seedlen < 32)
-		return FALSE;
-	const uint8_t *xi = seed;
-	uint8_t rho[32], rhop[64], K[32];
-	_h_seed(rho, rhop, K, xi);
-
+#ifdef MP_CRYPTO_SCA
+static mp_ret_t _mldsa_keypair_sca(const void *seed, unsigned int seedlen, void *priv, void *pub);
+__attribute__((unused))
+#endif
+static mp_ret_t _mldsa_keypair_fips(const void *seed, unsigned int seedlen, void *priv, void *pub) {
+	uint8_t rho[32], rhop[64], K[32], tr[64];
 	static uint32_t Ahat[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
-	_expandA(Ahat, rho);
-
 	static int32_t s1[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
 	static int32_t s2[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
-	_expandS(s1, s2, rhop);
-
 	static uint32_t s1hat[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
-	for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
-		for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+	static uint32_t thathat[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static int32_t t1[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
+	static int32_t t0[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
+	static uint32_t tmp[MP_CRYPTO_MLDSA_N];
+	mp_ret_t ret = FALSE;
+	unsigned int i, n;
+
+	if(seedlen < 32)
+		goto out;
+	_h_seed(rho, rhop, K, seed);
+	_expandA(Ahat, rho);
+	_expandS(s1, s2, rhop);
+	for(i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
+		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
 			s1hat[i * MP_CRYPTO_MLDSA_N + n] = _modq_i(s1[i * MP_CRYPTO_MLDSA_N + n]);
 		_ntt(&s1hat[i * MP_CRYPTO_MLDSA_N]);
 	}
-
-	static uint32_t thathat[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
 	_matvec_ntt(thathat, Ahat, s1hat);
-
-	static int32_t t1[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
-	static int32_t t0[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
-	for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
-		uint32_t tmp[MP_CRYPTO_MLDSA_N];
+	for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
 		memcpy(tmp, &thathat[i * MP_CRYPTO_MLDSA_N], MP_CRYPTO_MLDSA_N * sizeof(uint32_t));
 		_intt(tmp);
-		for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
 			uint32_t r = _addmod(tmp[n], _modq_i(s2[i * MP_CRYPTO_MLDSA_N + n]));
-			uint32_t hi; int32_t lo;
+			uint32_t hi;
+			int32_t lo;
+
 			_power2round(r, &hi, &lo);
 			t1[i][n] = (int32_t)hi;
 			t0[i][n] = lo;
 		}
 	}
+	_pkencode(pub, rho, t1);
+	mp_crypto_shake256(tr, 64, pub, MP_CRYPTO_MLDSA_PK_SIZE);
+	_skencode(priv, rho, K, tr, s1, s2, t0);
+	ret = TRUE;
+out:
+	mp_crypto_wipe(rho, sizeof(rho));
+	mp_crypto_wipe(rhop, sizeof(rhop));
+	mp_crypto_wipe(K, sizeof(K));
+	mp_crypto_wipe(tr, sizeof(tr));
+	mp_crypto_wipe(s1, sizeof(s1));
+	mp_crypto_wipe(s2, sizeof(s2));
+	mp_crypto_wipe(s1hat, sizeof(s1hat));
+	mp_crypto_wipe(thathat, sizeof(thathat));
+	mp_crypto_wipe(t0, sizeof(t0));
+	mp_crypto_wipe(tmp, sizeof(tmp));
+	return(ret);
+}
 
-	uint8_t *pk = pub;
-	_pkencode(pk, rho, t1);
-
-	uint8_t tr[64];
-	mp_crypto_shake256(tr, 64, pk, MP_CRYPTO_MLDSA_PK_SIZE);
-
-	uint8_t *sk = priv;
-	_skencode(sk, rho, K, tr, s1, s2, t0);
-	return TRUE;
+static mp_ret_t _mldsa_keypair_locked(const void *seed, unsigned int seedlen, void *priv, void *pub) {
+#ifdef MP_CRYPTO_SCA
+	return(_mldsa_keypair_sca(seed, seedlen, priv, pub));
+#else
+	return(_mldsa_keypair_fips(seed, seedlen, priv, pub));
+#endif
 }
 
 
@@ -707,7 +791,7 @@ mp_ret_t mp_crypto_mldsa_keypair(const void *seed, unsigned int seedlen, void *p
 }
 
 
-/* infinity norm of an int32 array of cnt coefficients. */
+/* infinity norm of an int32 array of cnt coefficients. Public inputs. */
 static int32_t _infnorm(const int32_t *a, unsigned int cnt) {
 	int32_t m = 0;
 	for(unsigned int i = 0; i < cnt; i++) {
@@ -718,138 +802,1407 @@ static int32_t _infnorm(const int32_t *a, unsigned int cnt) {
 	return m;
 }
 
-static unsigned int _mldsa_sign_locked(const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
-	uint8_t rho[32], K[32], tr[64];
-	static int32_t s1[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
-	static int32_t s2[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
-	static int32_t t0[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
-	_skdecode(rho, K, tr, s1, s2, t0, priv);
+/* 1 when |v| >= bound. v is not INT_MIN. */
+#ifdef MP_CRYPTO_SCA
+__attribute__((unused))
+#endif
+static uint32_t _abs_ge(int32_t v, uint32_t bound) {
+	uint32_t s = (uint32_t)v >> 31;
+	uint32_t mag = ((uint32_t)v ^ (0u - s)) + s;
 
-	static uint32_t s1hat[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
-	static uint32_t s2hat[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
-	static uint32_t t0hat[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
-	for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
-		for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) s1hat[i * MP_CRYPTO_MLDSA_N + n] = _modq_i(s1[i * MP_CRYPTO_MLDSA_N + n]);
-		_ntt(&s1hat[i * MP_CRYPTO_MLDSA_N]);
+	return(mp_ct_barrier(mp_ct_ge(mag, bound)));
+}
+
+#ifdef MP_CRYPTO_SCA
+
+/* Arithmetic shares mod q: x = x0 + x1 (mod q), each share in [0, q).
+ * Boolean shares: x = x0 ^ x1. Linear steps (add, NTT, public multiply)
+ * run on each share. A compiler must not rejoin a pair, so a share that
+ * is born from a secret is stored through mp_ct_barrier.
+ *
+ * What is masked follows Azouaoui, Bronchain, Cassiers, Hoffmann, Kuzovkova,
+ * Renes, Schneider, Schoenauer, Standaert and van Vredendaal (CHES 2023)
+ * and Migliore, Gerard, Tibouchi and Fouque (ACNS 2019): s1, s2, t0, y, w,
+ * c*s1, c*s2 and c*t0 are sensitive; A, mu, the challenge c and an accepted
+ * signature are not. w1 = HighBits(w) stays on Boolean shares. w1Encode(w1)
+ * is absorbed into a masked SHAKE-256 with mu, and c~ is opened only after
+ * the squeeze. c~ is in the signature when the iteration is accepted. A
+ * rejected iteration reveals c~ too: it is a hash, and the encoding of w1
+ * is not opened. MakeHint compares the two HighBits on Boolean shares and
+ * does not open the bit. The hint weight is summed on shares and compared
+ * with omega by a masked subtraction; that bit is OR'd with the ||c t0||
+ * decision, and only the combined bit is opened. Hint bits are opened only
+ * when the iteration is accepted: they are in the signature. A rejected
+ * iteration does not reveal them.
+ * LowBits of w - c*s2 stays shared: the r0 bound opens only its decision
+ * bit. z is opened only after the iteration is accepted, because the
+ * signature carries it. K is a masked input of the SHAKE that derives
+ * rho''; the per-signature rnd and mu are not long-term secrets.
+ * The stored key already holds those shares. Key generation builds them
+ * without opening s1, s2, t0 or K. rho and t1 are opened: they are the
+ * public key. The eta sampler opens only its accept bit. */
+
+#define _SCA_YBYTES (32u * 20u)
+/* 32 * bitlen(_HM - 1): 6 bits at level 2 (43), 4 bits otherwise (15). */
+#if MP_CRYPTO_MLDSA_GAMMA2 == (MP_CRYPTO_MLDSA_Q - 1) / 88
+#define _W1POLY (32u * 6u)
+#elif MP_CRYPTO_MLDSA_GAMMA2 == (MP_CRYPTO_MLDSA_Q - 1) / 32
+#define _W1POLY (32u * 4u)
+#else
+#error "gamma2"
+#endif
+/* packed Boolean shares of one iteration's hint bits */
+#define _SCA_HBYTES ((MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N + 7u) / 8u)
+
+/* Masked secret key. See MP_CRYPTO_MLDSA_PRIV. */
+#define _SK_RHO  0u
+#define _SK_K0   32u
+#define _SK_K1   64u
+#define _SK_TR   96u
+#define _SK_POLY 160u
+#define _SK_S1_0 _SK_POLY
+#define _SK_S1_1 (_SK_S1_0 + MP_CRYPTO_MLDSA_SHARE24 * MP_CRYPTO_MLDSA_S1_N)
+#define _SK_S2_0 (_SK_S1_1 + MP_CRYPTO_MLDSA_SHARE24 * MP_CRYPTO_MLDSA_S1_N)
+#define _SK_S2_1 (_SK_S2_0 + MP_CRYPTO_MLDSA_SHARE24 * MP_CRYPTO_MLDSA_S2_N)
+#define _SK_T0_0 (_SK_S2_1 + MP_CRYPTO_MLDSA_SHARE24 * MP_CRYPTO_MLDSA_S2_N)
+#define _SK_T0_1 (_SK_T0_0 + MP_CRYPTO_MLDSA_SHARE24 * MP_CRYPTO_MLDSA_T0_N)
+
+static uint8_t _sca_scratch[MP_CRYPTO_MLDSA_PRIV];
+static uint16_t _sca_ord[MP_CRYPTO_MLDSA_N];
+
+static uint32_t _sca_uniform_q(mp_crypto_mask_rng_t *rng) {
+	uint32_t m = (uint32_t)_Q - 1u;
+	uint32_t w;
+
+	m |= m >> 1;
+	m |= m >> 2;
+	m |= m >> 4;
+	m |= m >> 8;
+	m |= m >> 16;
+	do
+		w = mp_crypto_mask_word(rng) & m;
+	while(w >= (uint32_t)_Q);
+	return(w);
+}
+
+static void _sca_bpub(mp_crypto_mask_rng_t *rng, uint32_t x[2], uint32_t v) {
+	uint32_t r = mp_crypto_mask_word(rng);
+
+	x[0] = mp_ct_barrier(v ^ r);
+	x[1] = mp_ct_barrier(r);
+}
+
+/* Boolean value times a public constant. The constant's bits are public. */
+static void _sca_bmulc(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], uint32_t c) {
+	uint32_t acc[2], s[2];
+
+	acc[0] = 0;
+	acc[1] = 0;
+	s[0] = x[0];
+	s[1] = x[1];
+	while(c) {
+		if(c & 1u)
+			mp_crypto_mask_add(rng, acc, acc, s);
+		s[0] <<= 1;
+		s[1] <<= 1;
+		c >>= 1;
 	}
-	for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
-		for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) s2hat[i * MP_CRYPTO_MLDSA_N + n] = _modq_i(s2[i * MP_CRYPTO_MLDSA_N + n]);
-		_ntt(&s2hat[i * MP_CRYPTO_MLDSA_N]);
-		for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) t0hat[i * MP_CRYPTO_MLDSA_N + n] = _modq_i(t0[i][n]);
-		_ntt(&t0hat[i * MP_CRYPTO_MLDSA_N]);
+	z[0] = acc[0];
+	z[1] = acc[1];
+	mp_crypto_wipe(acc, sizeof(acc));
+	mp_crypto_wipe(s, sizeof(s));
+}
+
+/* Boolean shares of (x >= bound). x is a 32-bit Boolean value below 2^30. */
+static void _sca_ge_bit(mp_crypto_mask_rng_t *rng, uint32_t bit[2], const uint32_t x[2], uint32_t bound) {
+	uint32_t b[2], d[2];
+
+	_sca_bpub(rng, b, bound);
+	mp_crypto_mask_sub(rng, d, x, b);
+	bit[0] = ((d[0] >> 31) ^ 1u) & 1u;
+	bit[1] = (d[1] >> 31) & 1u;
+	mp_crypto_wipe(b, sizeof(b));
+	mp_crypto_wipe(d, sizeof(d));
+}
+
+static void _sca_or_bit(mp_crypto_mask_rng_t *rng, uint32_t acc[2], const uint32_t bit[2]) {
+	uint32_t both[2];
+
+	mp_crypto_mask_and(rng, both, acc, bit);
+	acc[0] ^= bit[0] ^ both[0];
+	acc[1] ^= bit[1] ^ both[1];
+	mp_crypto_wipe(both, sizeof(both));
+}
+
+static uint32_t _sca_open_bit(uint32_t bit[2]) {
+	uint32_t v = (bit[0] ^ bit[1]) & 1u;
+
+	mp_crypto_wipe(bit, sizeof(uint32_t) * 2);
+	return(mp_ct_public(v));
+}
+
+/* HighBits, Boolean shares of r already in hand. Matches _decompose's r1. */
+static void _sca_high_bool(mp_crypto_mask_rng_t *rng, uint32_t a1[2], const uint32_t a[2]) {
+	uint32_t c[2];
+
+	_sca_bpub(rng, c, 127u);
+	mp_crypto_mask_add(rng, a1, a, c);
+	a1[0] >>= 7;
+	a1[1] >>= 7;
+#if MP_CRYPTO_MLDSA_GAMMA2 == (MP_CRYPTO_MLDSA_Q - 1) / 88
+	_sca_bmulc(rng, a1, a1, 11275u);
+	_sca_bpub(rng, c, 1u << 23);
+	mp_crypto_mask_add(rng, a1, a1, c);
+	a1[0] >>= 24;
+	a1[1] >>= 24;
+	{
+		uint32_t ge[2], m[2];
+
+		_sca_ge_bit(rng, ge, a1, 44u);
+		m[0] = 0u - (ge[0] ^ 1u);
+		m[1] = 0u - ge[1];
+		mp_crypto_mask_and(rng, a1, a1, m);
+		mp_crypto_wipe(ge, sizeof(ge));
+		mp_crypto_wipe(m, sizeof(m));
 	}
+#elif MP_CRYPTO_MLDSA_GAMMA2 == (MP_CRYPTO_MLDSA_Q - 1) / 32
+	_sca_bmulc(rng, a1, a1, 1025u);
+	_sca_bpub(rng, c, 1u << 21);
+	mp_crypto_mask_add(rng, a1, a1, c);
+	a1[0] >>= 22;
+	a1[1] >>= 22;
+	a1[0] &= 15u;
+	a1[1] &= 15u;
+#else
+#error "gamma2"
+#endif
+	mp_crypto_wipe(c, sizeof(c));
+	MP_CRYPTO_MASK_PROBE(a1[0]);
+}
 
-	static uint32_t Ahat[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
-	_expandA(Ahat, rho);
+static void _sca_high(mp_crypto_mask_rng_t *rng, uint32_t r1[2], uint32_t a0, uint32_t a1) {
+	uint32_t a[2];
 
-	uint8_t mu[64];
-	_h_mu(mu, tr, msg, len);
-	uint8_t rhopp[64];
-	_h_rhopp(rhopp, K, mu);
+	a[0] = a0;
+	a[1] = a1;
+	MP_CRYPTO_MASK_PROBE(a[0]);
+	mp_crypto_mask_a2b_q(rng, a, (uint32_t)_Q);
+	_sca_high_bool(rng, r1, a);
+	mp_crypto_wipe(a, sizeof(a));
+}
 
-	static int32_t z[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
-	static int32_t h[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
-	static uint8_t chat[MP_CRYPTO_MLDSA_CHASH];
-	unsigned int w1bytes = MP_CRYPTO_MLDSA_K * 32 * _bitlen(_HM - 1);
-	static uint8_t w1b[1024];
+/* LowBits as a two's-complement bit pattern, Boolean shares. Matches _lowbits. */
+static void _sca_low(mp_crypto_mask_rng_t *rng, uint32_t out[2], uint32_t a0, uint32_t a1) {
+	uint32_t a[2], h[2], prod[2], half[2], over[2], subq[2];
+	uint32_t neg0, neg1;
 
-	for(unsigned int k = 0; ; k += MP_CRYPTO_MLDSA_L) {
-		if(k > 2000) return 0; /* rejection-sampling cap */
-		static int32_t y[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
-		_expandmask(y, rhopp, k);
+	a[0] = a0;
+	a[1] = a1;
+	MP_CRYPTO_MASK_PROBE(a[0]);
+	mp_crypto_mask_a2b_q(rng, a, (uint32_t)_Q);
+	_sca_high_bool(rng, h, a);
+	_sca_bmulc(rng, prod, h, (uint32_t)_G2);
+	mp_crypto_mask_sub(rng, out, a, prod);
+	_sca_bpub(rng, half, (uint32_t)((_Q - 1) / 2));
+	mp_crypto_mask_sub(rng, over, half, out);
+	neg0 = (over[0] >> 31) & 1u;
+	neg1 = (over[1] >> 31) & 1u;
+	subq[0] = (0u - neg0) & (uint32_t)_Q;
+	subq[1] = (0u - neg1) & (uint32_t)_Q;
+	mp_crypto_mask_refresh(rng, subq);
+	mp_crypto_mask_sub(rng, out, out, subq);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(h, sizeof(h));
+	mp_crypto_wipe(prod, sizeof(prod));
+	mp_crypto_wipe(half, sizeof(half));
+	mp_crypto_wipe(over, sizeof(over));
+	mp_crypto_wipe(subq, sizeof(subq));
+}
 
-		static uint32_t yhat[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
-		for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
-			for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) yhat[i * MP_CRYPTO_MLDSA_N + n] = _modq_i(y[i * MP_CRYPTO_MLDSA_N + n]);
-			_ntt(&yhat[i * MP_CRYPTO_MLDSA_N]);
-		}
+/* |centered residue| >= bound. The residue is an arithmetic share mod q.
+ * bound is below q/2, so the centered absolute value crosses the bound
+ * exactly on [bound, q - bound]. Only the running decision bit is kept. */
+static void _sca_mod_exceed(mp_crypto_mask_rng_t *rng, uint32_t bad[2], uint32_t a0, uint32_t a1, uint32_t bound) {
+	uint32_t x[2], ge[2], gt[2], le[2], both[2];
 
-		static uint32_t what[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
-		_matvec_ntt(what, Ahat, yhat);
-		static uint32_t w[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
-		static int32_t w1[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
-		for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
-			memcpy(&w[i * MP_CRYPTO_MLDSA_N], &what[i * MP_CRYPTO_MLDSA_N], MP_CRYPTO_MLDSA_N * sizeof(uint32_t));
-			_intt(&w[i * MP_CRYPTO_MLDSA_N]);
-			for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
-				w1[i][n] = (int32_t)_highbits(w[i * MP_CRYPTO_MLDSA_N + n]);
-			}
-		}
+	x[0] = a0;
+	x[1] = a1;
+	MP_CRYPTO_MASK_PROBE(x[0]);
+	mp_crypto_mask_a2b_q(rng, x, (uint32_t)_Q);
+	_sca_ge_bit(rng, ge, x, bound);
+	_sca_ge_bit(rng, gt, x, (uint32_t)_Q - bound + 1u);
+	le[0] = gt[0] ^ 1u;
+	le[1] = gt[1];
+	mp_crypto_mask_and(rng, both, ge, le);
+	_sca_or_bit(rng, bad, both);
+	mp_crypto_wipe(x, sizeof(x));
+	mp_crypto_wipe(ge, sizeof(ge));
+	mp_crypto_wipe(gt, sizeof(gt));
+	mp_crypto_wipe(le, sizeof(le));
+	mp_crypto_wipe(both, sizeof(both));
+}
 
-		_w1encode(w1b, (const int32_t (*)[MP_CRYPTO_MLDSA_N])w1);
-		_h_chat(chat, mu, w1b, w1bytes);
+/* |signed Boolean value| >= bound, OR'd into bad. v is not INT_MIN. */
+static void _sca_abs_exceed(mp_crypto_mask_rng_t *rng, uint32_t bad[2], const uint32_t v[2], uint32_t bound) {
+	uint32_t sign[2], mag[2], ge[2];
 
-		static int32_t c[MP_CRYPTO_MLDSA_N];
-		_sampleinball(c, chat, MP_CRYPTO_MLDSA_CHASH);
-		static uint32_t chat_hat[MP_CRYPTO_MLDSA_N];
-		for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) chat_hat[n] = _modq_i(c[n]);
-		_ntt(chat_hat);
+	sign[0] = (v[0] >> 31) & 1u;
+	sign[1] = (v[1] >> 31) & 1u;
+	mag[0] = v[0] ^ (0u - sign[0]);
+	mag[1] = v[1] ^ (0u - sign[1]);
+	mp_crypto_mask_add(rng, mag, mag, sign);
+	_sca_ge_bit(rng, ge, mag, bound);
+	_sca_or_bit(rng, bad, ge);
+	mp_crypto_wipe(sign, sizeof(sign));
+	mp_crypto_wipe(mag, sizeof(mag));
+	mp_crypto_wipe(ge, sizeof(ge));
+}
 
-		/* z = y + NTT^-1(chat_hat (circ) s1hat) ; r0 = LowBits(w - NTT^-1(chat_hat (circ) s2hat)) */
-		int32_t zn = 0, r0n = 0;
-		for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
-			uint32_t tmp[MP_CRYPTO_MLDSA_N];
-			_pmul(tmp, chat_hat, &s1hat[i * MP_CRYPTO_MLDSA_N]);
-			_intt(tmp);
-			for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
-				int32_t v = _cmod((int32_t)tmp[n] + y[i * MP_CRYPTO_MLDSA_N + n]);
-				z[i * MP_CRYPTO_MLDSA_N + n] = v;
-				if(v > zn) zn = v;
-				if(-v > zn) zn = -v;
-			}
-		}
-		for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
-			uint32_t tmp[MP_CRYPTO_MLDSA_N];
-			_pmul(tmp, chat_hat, &s2hat[i * MP_CRYPTO_MLDSA_N]);
-			_intt(tmp);
-			for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
-				int32_t s2p = _cmod((int32_t)tmp[n]);
-				uint32_t r = _submod(w[i * MP_CRYPTO_MLDSA_N + n], _modq_i(s2p));
-				int32_t r0 = _lowbits(r);
-				if(r0 > r0n) r0n = r0;
-				if(-r0 > r0n) r0n = -r0;
-			}
-		}
+/* Boolean shares of (x != y) over the HighBits width. XOR, then OR-reduction
+ * through mp_crypto_mask_and. The bit stays shared. */
+static void _sca_neq_bit(mp_crypto_mask_rng_t *rng, uint32_t bit[2], const uint32_t x[2], const uint32_t y[2]) {
+	uint32_t d[2], t[2], both[2];
+	unsigned int bits = _bitlen(_HM - 1);
+	unsigned int sh;
+	uint32_t m = (1u << bits) - 1u;
 
-		if(zn < (int32_t)(MP_CRYPTO_MLDSA_GAMMA1 - MP_CRYPTO_MLDSA_BETA) &&
-		   r0n < (int32_t)(MP_CRYPTO_MLDSA_GAMMA2 - MP_CRYPTO_MLDSA_BETA)) {
-			/* hint: h = MakeHint(-<t0>, w - <s2> + <t0>); check <t0> and weight */
-			int32_t t0n = 0;
-			unsigned int hw = 0;
-			memset(h, 0, sizeof(h));
-			for(unsigned int i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
-				uint32_t t0p_hat[MP_CRYPTO_MLDSA_N];
-				_pmul(t0p_hat, chat_hat, &t0hat[i * MP_CRYPTO_MLDSA_N]);
-				_intt(t0p_hat);
-				uint32_t s2p_hat[MP_CRYPTO_MLDSA_N];
-				_pmul(s2p_hat, chat_hat, &s2hat[i * MP_CRYPTO_MLDSA_N]);
-				_intt(s2p_hat);
-				for(unsigned int n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
-					int32_t t0p = _cmod((int32_t)t0p_hat[n]);
-					if(t0p > t0n) t0n = t0p;
-					if(-t0p > t0n) t0n = -t0p;
-					int32_t s2p = _cmod((int32_t)s2p_hat[n]);
-					uint32_t r = _addmod(_submod(w[i * MP_CRYPTO_MLDSA_N + n], _modq_i(s2p)), _modq_i(t0p));
-					h[i][n] = (int32_t)_makehint(-t0p, r);
-					if(h[i][n]) hw++;
-				}
-			}
-		if(t0n < (int32_t)MP_CRYPTO_MLDSA_GAMMA2 && hw <= MP_CRYPTO_MLDSA_OMEGA) {
-			_sigencode(sig, chat, z, (const int32_t (*)[MP_CRYPTO_MLDSA_N])h);
-			return MP_CRYPTO_MLDSA_SIG_SIZE;
-		}
-		}
+	d[0] = (x[0] ^ y[0]) & m;
+	d[1] = (x[1] ^ y[1]) & m;
+	for(sh = 1; sh < bits; sh <<= 1) {
+		t[0] = d[0] >> sh;
+		t[1] = d[1] >> sh;
+		mp_crypto_mask_and(rng, both, d, t);
+		d[0] ^= t[0] ^ both[0];
+		d[1] ^= t[1] ^ both[1];
+	}
+	bit[0] = d[0] & 1u;
+	bit[1] = d[1] & 1u;
+	mp_crypto_wipe(d, sizeof(d));
+	mp_crypto_wipe(t, sizeof(t));
+	mp_crypto_wipe(both, sizeof(both));
+}
+
+/* Add a Boolean 0/1 into an arithmetic counter. b2a keeps the input mask, so
+ * the bit is refreshed onto a full-word mask first: a 1-bit mask is not
+ * uniform mod 2^32, and the arithmetic share would then leak the bit. */
+static void _sca_count_bit(mp_crypto_mask_rng_t *rng, uint32_t sum[2], uint32_t bit[2]) {
+	bit[0] &= 1u;
+	bit[1] &= 1u;
+	mp_crypto_mask_refresh(rng, bit);
+	mp_crypto_mask_b2a(rng, bit, 32);
+	sum[0] = mp_ct_barrier(sum[0] + bit[0]);
+	sum[1] = mp_ct_barrier(sum[1] + bit[1]);
+}
+
+/* Centered coefficients in s0 become fresh arithmetic shares in (s0, s1).
+ * The host leakage test uses it on a coefficient it chose. Signing loads
+ * shares that are already stored. */
+__attribute__((unused))
+static void _sca_arith_from_centered(mp_crypto_mask_rng_t *rng, uint32_t *s0, uint32_t *s1, unsigned int n) {
+	unsigned int i;
+
+	for(i = 0; i < n; i++) {
+		uint32_t v = _modq_i((int32_t)s0[i]);
+		uint32_t r = _sca_uniform_q(rng);
+
+		s0[i] = mp_ct_barrier(r);
+		s1[i] = mp_ct_barrier(_submod(v, r));
+		MP_CRYPTO_MASK_PROBE(s1[i]);
 	}
 }
 
+static void _sca_ntt_shares(uint32_t *a0, uint32_t *a1, unsigned int polys) {
+	unsigned int i;
 
-/* ---- ML-DSA. Sign_internal (FIPS 204 Alg 7), deterministic ------------- */
-unsigned int mp_crypto_mldsa_sign(const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
+	for(i = 0; i < polys; i++) {
+		_ntt(a0 + i * MP_CRYPTO_MLDSA_N);
+		_ntt(a1 + i * MP_CRYPTO_MLDSA_N);
+	}
+}
+
+/* out = INTT(chat o in), each share. chat is the public NTT of c. */
+static void _sca_mul_intt(uint32_t *out0, uint32_t *out1, const uint32_t *chat, const uint32_t *in0, const uint32_t *in1) {
+	unsigned int n;
+
+	for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+		out0[n] = _mulmod(chat[n], in0[n]);
+	_intt(out0);
+	for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+		out1[n] = _mulmod(chat[n], in1[n]);
+	_intt(out1);
+}
+
+/* w = A * y, share by share. A is public, already in the NTT domain.
+ * y is left in the coefficient domain. */
+static void _sca_matvec(uint32_t w[2][MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N], const uint32_t *A, const uint32_t y[2][MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N]) {
+	static uint32_t tmp[MP_CRYPTO_MLDSA_N];
+	static uint32_t prod[MP_CRYPTO_MLDSA_N];
+	unsigned int s, i, j, n;
+
+	for(s = 0; s < 2; s++) {
+		for(i = 0; i < MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N; i++)
+			w[s][i] = 0;
+		for(j = 0; j < MP_CRYPTO_MLDSA_L; j++) {
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+				tmp[n] = y[s][j * MP_CRYPTO_MLDSA_N + n];
+			_ntt(tmp);
+			for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+				const uint32_t *row = A + (i * MP_CRYPTO_MLDSA_L + j) * MP_CRYPTO_MLDSA_N;
+
+				for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+					prod[n] = _mulmod(row[n], tmp[n]);
+				for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+					w[s][i * MP_CRYPTO_MLDSA_N + n] = _addmod(w[s][i * MP_CRYPTO_MLDSA_N + n], prod[n]);
+			}
+		}
+		for(i = 0; i < MP_CRYPTO_MLDSA_K; i++)
+			_intt(w[s] + i * MP_CRYPTO_MLDSA_N);
+	}
+	mp_crypto_wipe(tmp, sizeof(tmp));
+	mp_crypto_wipe(prod, sizeof(prod));
+}
+
+/* Stop the compiler from keeping both shares of one value in one expression. */
+static void _sca_gap(void *p, size_t n) {
+	uint32_t r0, r1, r2, r3;
+
+	r0 = mp_ct_barrier(0);
+	r1 = mp_ct_barrier(0);
+	r2 = mp_ct_barrier(0);
+	r3 = mp_ct_barrier(0);
+	__asm__ volatile("" : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
+	if(p && n)
+		mp_crypto_wipe(p, n);
+}
+
+static void _sca_perm(mp_crypto_mask_rng_t *rng, unsigned int n) {
+#if MP_CRYPTO_SCA_SHUFFLE
+	mp_crypto_mask_shuffle(rng, _sca_ord, n);
+#else
+	unsigned int i;
+
+	(void)rng;
+	for(i = 0; i < n; i++)
+		_sca_ord[i] = (uint16_t)i;
+#endif
+}
+
+static void _sca_put24(uint8_t *p, uint32_t v) {
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+	p[2] = (uint8_t)(v >> 16);
+}
+
+static uint32_t _sca_get24(const uint8_t *p) {
+	return((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16));
+}
+
+/* Boolean two's complement, already in (-q, q), to arithmetic shares mod q. */
+static void _sca_signed_to_arith(mp_crypto_mask_rng_t *rng, uint32_t out[2], const uint32_t z[2]) {
+	uint32_t sign[2], mask[2], qv[2], add[2], mod[2];
+
+	sign[0] = (z[0] >> 31) & 1u;
+	sign[1] = (z[1] >> 31) & 1u;
+	mask[0] = 0u - sign[0];
+	mask[1] = 0u - sign[1];
+	_sca_bpub(rng, qv, (uint32_t)_Q);
+	mp_crypto_mask_and(rng, add, qv, mask);
+	mp_crypto_mask_add(rng, mod, z, add);
+	mp_crypto_mask_b2a_q(rng, mod, (uint32_t)_Q);
+	out[0] = mp_ct_barrier(mod[0]);
+	out[1] = mp_ct_barrier(mod[1]);
+	MP_CRYPTO_MASK_PROBE(out[0]);
+	mp_crypto_wipe(sign, sizeof(sign));
+	mp_crypto_wipe(mask, sizeof(mask));
+	mp_crypto_wipe(qv, sizeof(qv));
+	mp_crypto_wipe(add, sizeof(add));
+	mp_crypto_wipe(mod, sizeof(mod));
+}
+
+/* CoeffFromHalfByte on a Boolean nibble. The coefficient stays shared.
+ * Only the accept bit is opened: the sampler has to know whether to keep
+ * the sample. For eta 2 a reject means the nibble was 15. For eta 4 it
+ * means the nibble was in 9..15. The nibble itself is not opened. */
+static uint32_t _sca_eta(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t nib[2]) {
+	uint32_t ge[2];
+	uint32_t limit = (MP_CRYPTO_MLDSA_ETA == 2) ? 15u : 9u;
+
+	_sca_ge_bit(rng, ge, nib, limit);
+	ge[0] ^= 1u;
+	if(MP_CRYPTO_MLDSA_ETA == 2) {
+		uint32_t t[2], t5[2], mod[2], two[2];
+
+		_sca_bmulc(rng, t, nib, 13u);
+		t[0] >>= 6;
+		t[1] >>= 6;
+		_sca_bmulc(rng, t5, t, 5u);
+		mp_crypto_mask_sub(rng, mod, nib, t5);
+		_sca_bpub(rng, two, 2u);
+		mp_crypto_mask_sub(rng, z, two, mod);
+		mp_crypto_wipe(t, sizeof(t));
+		mp_crypto_wipe(t5, sizeof(t5));
+		mp_crypto_wipe(mod, sizeof(mod));
+		mp_crypto_wipe(two, sizeof(two));
+	}
+	else {
+		uint32_t four[2];
+
+		_sca_bpub(rng, four, 4u);
+		mp_crypto_mask_sub(rng, z, four, nib);
+		mp_crypto_wipe(four, sizeof(four));
+	}
+	return(_sca_open_bit(ge));
+}
+
+/* Power2Round on arithmetic shares. t1 is opened: it is a public-key coefficient. t0 stays shared. */
+static void _sca_power2round(mp_crypto_mask_rng_t *rng, uint32_t *t1, uint32_t t0[2], uint32_t a0, uint32_t a1) {
+	uint32_t a[2], sum[2], r1[2], shifted[2], r0[2], c[2];
+
+	a[0] = a0;
+	a[1] = a1;
+	MP_CRYPTO_MASK_PROBE(a[0]);
+	mp_crypto_mask_a2b_q(rng, a, (uint32_t)_Q);
+	_sca_bpub(rng, c, (1u << (MP_CRYPTO_MLDSA_D - 1)) - 1u);
+	mp_crypto_mask_add(rng, sum, a, c);
+	r1[0] = sum[0] >> MP_CRYPTO_MLDSA_D;
+	r1[1] = sum[1] >> MP_CRYPTO_MLDSA_D;
+	*t1 = mp_ct_public(r1[0] ^ r1[1]);
+	shifted[0] = r1[0] << MP_CRYPTO_MLDSA_D;
+	shifted[1] = r1[1] << MP_CRYPTO_MLDSA_D;
+	mp_crypto_mask_sub(rng, r0, a, shifted);
+	_sca_signed_to_arith(rng, t0, r0);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(sum, sizeof(sum));
+	mp_crypto_wipe(r1, sizeof(r1));
+	mp_crypto_wipe(shifted, sizeof(shifted));
+	mp_crypto_wipe(r0, sizeof(r0));
+	mp_crypto_wipe(c, sizeof(c));
+}
+
+/* rho'' = SHAKE-256(K || rnd || mu). K is already two Boolean shares.
+ * rnd is the hedge (fresh, or zeros) and mu depends only on the public key
+ * and the message, so both are absorbed as public. rho'' stays shared. */
+static void _sca_rhopp(mp_crypto_mask_rng_t *rng, uint8_t rho0[64], uint8_t rho1[64], const uint8_t k0[32], const uint8_t k1[32], const uint8_t rnd[32], const uint8_t mu[64]) {
+	static mp_crypto_mask_keccak_t ctx;
+
+	MP_CRYPTO_MASK_PROBE((uint32_t)k0[0] | ((uint32_t)k0[1] << 8) | ((uint32_t)k0[2] << 16) | ((uint32_t)k0[3] << 24));
+	mp_crypto_mask_keccak_init(&ctx, 136, 0x1Fu);
+	mp_crypto_mask_keccak_absorb(&ctx, rng, k0, k1, 32);
+	mp_crypto_mask_keccak_absorb(&ctx, rng, rnd, NULL, 32);
+	mp_crypto_mask_keccak_absorb(&ctx, rng, mu, NULL, 64);
+	mp_crypto_mask_keccak_squeeze(&ctx, rng, rho0, rho1, 64);
+	mp_crypto_mask_keccak_wipe(&ctx);
+}
+
+/* ExpandMask. The squeezed bits are Boolean shares of the packed integer z;
+ * y = gamma1 - z, as a pair of arithmetic shares. */
+static void _sca_expand_y(mp_crypto_mask_rng_t *rng, uint32_t y[2][MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N], const uint8_t rho0[64], const uint8_t rho1[64], unsigned int kappa) {
+	static mp_crypto_mask_keccak_t ctx;
+	static uint8_t buf0[_SCA_YBYTES], buf1[_SCA_YBYTES];
+	unsigned int bits = _bitlen(2u * (uint32_t)MP_CRYPTO_MLDSA_GAMMA1 - 1u);
+	unsigned int nbytes = 32u * bits;
+	unsigned int i, n, k;
+
+	for(i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
+		unsigned int index = kappa + i;
+		uint8_t idx[2];
+
+		idx[0] = (uint8_t)(index & 0xFFu);
+		idx[1] = (uint8_t)(index >> 8);
+		mp_crypto_mask_keccak_init(&ctx, 136, 0x1Fu);
+		mp_crypto_mask_keccak_absorb(&ctx, rng, rho0, rho1, 64);
+		mp_crypto_mask_keccak_absorb(&ctx, rng, idx, NULL, 2);
+		mp_crypto_mask_keccak_squeeze(&ctx, rng, buf0, buf1, nbytes);
+		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+			uint32_t z[2];
+
+			z[0] = 0;
+			z[1] = 0;
+			for(k = 0; k < bits; k++) {
+				unsigned int p = n * bits + k;
+				uint32_t b0 = (uint32_t)((buf0[p >> 3] >> (p & 7)) & 1);
+				uint32_t b1 = (uint32_t)((buf1[p >> 3] >> (p & 7)) & 1);
+
+				z[0] |= b0 << k;
+				z[1] |= b1 << k;
+			}
+			mp_crypto_mask_b2a_q(rng, z, (uint32_t)_Q);
+			y[0][i * MP_CRYPTO_MLDSA_N + n] = mp_ct_barrier(_submod((uint32_t)MP_CRYPTO_MLDSA_GAMMA1, z[0]));
+			y[1][i * MP_CRYPTO_MLDSA_N + n] = mp_ct_barrier(_submod(0, z[1]));
+			MP_CRYPTO_MASK_PROBE(y[1][i * MP_CRYPTO_MLDSA_N + n]);
+			mp_crypto_wipe(z, sizeof(z));
+		}
+		mp_crypto_mask_keccak_wipe(&ctx);
+		mp_crypto_wipe(idx, sizeof(idx));
+	}
+	mp_crypto_wipe(buf0, sizeof(buf0));
+	mp_crypto_wipe(buf1, sizeof(buf1));
+}
+
+/* c~ = SHAKE-256(mu || w1Encode(w1)). mu is public, so its second share is
+ * absent. Each polynomial is SimpleBitPack of Boolean HighBits shares: the
+ * bytes stay shared through the absorb. The squeeze shares are combined
+ * here. A rejected iteration reveals c~: it is a hash, and w1Encode is not
+ * opened. */
+static void _sca_chat(mp_crypto_mask_rng_t *rng, uint8_t chat[MP_CRYPTO_MLDSA_CHASH], const uint8_t mu[64], const uint32_t w[2][MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N]) {
+	static mp_crypto_mask_keccak_t ctx;
+	static uint8_t b0[_W1POLY], b1[_W1POLY];
+	static uint8_t c0[MP_CRYPTO_MLDSA_CHASH], c1[MP_CRYPTO_MLDSA_CHASH];
+	unsigned int bits = _bitlen(_HM - 1);
+	unsigned int i, n, k, t;
+
+	mp_crypto_mask_keccak_init(&ctx, 136, 0x1Fu);
+	mp_crypto_mask_keccak_absorb(&ctx, rng, mu, NULL, 64);
+	for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+		memset(b0, 0, sizeof(b0));
+		memset(b1, 0, sizeof(b1));
+		_sca_perm(rng, MP_CRYPTO_MLDSA_N);
+		for(t = 0; t < MP_CRYPTO_MLDSA_N; t++) {
+			uint32_t h[2];
+
+			n = _sca_ord[t];
+			_sca_high(rng, h, w[0][i * MP_CRYPTO_MLDSA_N + n], w[1][i * MP_CRYPTO_MLDSA_N + n]);
+			h[0] = mp_ct_barrier(h[0]);
+			h[1] = mp_ct_barrier(h[1]);
+			for(k = 0; k < bits; k++) {
+				unsigned int p = n * bits + k;
+				uint32_t bit0 = (h[0] >> k) & 1u;
+				uint32_t bit1 = (h[1] >> k) & 1u;
+
+				b0[p >> 3] |= (uint8_t)(bit0 << (p & 7));
+				b1[p >> 3] |= (uint8_t)(bit1 << (p & 7));
+			}
+			mp_crypto_wipe(h, sizeof(h));
+		}
+		MP_CRYPTO_MASK_PROBE((uint32_t)b0[0]);
+		mp_crypto_mask_keccak_absorb(&ctx, rng, b0, b1, sizeof(b0));
+	}
+	mp_crypto_mask_keccak_squeeze(&ctx, rng, c0, c1, MP_CRYPTO_MLDSA_CHASH);
+	mp_crypto_mask_keccak_wipe(&ctx);
+	for(t = 0; t < MP_CRYPTO_MLDSA_CHASH; t++)
+		chat[t] = (uint8_t)(c0[t] ^ c1[t]);
+	mp_crypto_wipe(b0, sizeof(b0));
+	mp_crypto_wipe(b1, sizeof(b1));
+	mp_crypto_wipe(c0, sizeof(c0));
+	mp_crypto_wipe(c1, sizeof(c1));
+}
+
+static void _sca_refresh_k(mp_crypto_mask_rng_t *rng, uint8_t *k0, uint8_t *k1) {
+	uint8_t r[32];
+	unsigned int i;
+
+	mp_crypto_mask_fill(rng, r, sizeof(r));
+	for(i = 0; i < 32; i++) {
+		k0[i] = (uint8_t)mp_ct_barrier((uint32_t)k0[i] ^ r[i]);
+		MP_CRYPTO_MASK_PROBE(k0[i]);
+	}
+	_sca_gap(NULL, 0);
+	for(i = 0; i < 32; i++)
+		k1[i] = (uint8_t)mp_ct_barrier((uint32_t)k1[i] ^ r[i]);
+	mp_crypto_wipe(r, sizeof(r));
+}
+
+static void _sca_refresh_vec(mp_crypto_mask_rng_t *rng, uint8_t *p0, uint8_t *p1, unsigned int ncoeffs) {
+	static uint32_t a[MP_CRYPTO_MLDSA_N], b[MP_CRYPTO_MLDSA_N], r[MP_CRYPTO_MLDSA_N];
+	unsigned int base, i;
+
+	for(base = 0; base < ncoeffs; base += MP_CRYPTO_MLDSA_N) {
+		for(i = 0; i < MP_CRYPTO_MLDSA_N; i++)
+			a[i] = _sca_get24(p0 + MP_CRYPTO_MLDSA_SHARE24 * (base + i));
+		_sca_gap(NULL, 0);
+		for(i = 0; i < MP_CRYPTO_MLDSA_N; i++)
+			b[i] = _sca_get24(p1 + MP_CRYPTO_MLDSA_SHARE24 * (base + i));
+		for(i = 0; i < MP_CRYPTO_MLDSA_N; i++) {
+			r[i] = _sca_uniform_q(rng);
+			a[i] = mp_ct_barrier(_addmod(a[i], r[i]));
+			MP_CRYPTO_MASK_PROBE(a[i]);
+		}
+		_sca_gap(NULL, 0);
+		for(i = 0; i < MP_CRYPTO_MLDSA_N; i++)
+			b[i] = mp_ct_barrier(_submod(b[i], r[i]));
+		for(i = 0; i < MP_CRYPTO_MLDSA_N; i++)
+			_sca_put24(p0 + MP_CRYPTO_MLDSA_SHARE24 * (base + i), a[i]);
+		_sca_gap(NULL, 0);
+		for(i = 0; i < MP_CRYPTO_MLDSA_N; i++)
+			_sca_put24(p1 + MP_CRYPTO_MLDSA_SHARE24 * (base + i), b[i]);
+	}
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(b, sizeof(b));
+	mp_crypto_wipe(r, sizeof(r));
+}
+
+static void _sca_load_vec(uint32_t *a0, uint32_t *a1, const uint8_t *p0, const uint8_t *p1, unsigned int n) {
+	unsigned int i;
+
+	for(i = 0; i < n; i++)
+		a0[i] = _sca_get24(p0 + MP_CRYPTO_MLDSA_SHARE24 * i);
+	_sca_gap(NULL, 0);
+	for(i = 0; i < n; i++)
+		a1[i] = _sca_get24(p1 + MP_CRYPTO_MLDSA_SHARE24 * i);
+}
+
+static void _sca_store_vec(uint8_t *p0, uint8_t *p1, const uint32_t *a0, const uint32_t *a1, unsigned int n) {
+	unsigned int i;
+
+	for(i = 0; i < n; i++)
+		_sca_put24(p0 + MP_CRYPTO_MLDSA_SHARE24 * i, a0[i]);
+	_sca_gap(NULL, 0);
+	for(i = 0; i < n; i++)
+		_sca_put24(p1 + MP_CRYPTO_MLDSA_SHARE24 * i, a1[i]);
+}
+
+/**
+ * Masked Sign_internal.
+ *
+ * Same rnd, same signature as the unmasked path. Shares are refreshed in
+ * _sca_scratch and, when commit is set and the signature is produced, copied
+ * there once. Fails, and does not write sig or commit, when entropy is missing.
+ */
+static unsigned int _mldsa_sign_sca(const void *priv, void *commit, const void *msg, unsigned int len, const uint8_t rnd[32], uint8_t *sig) {
+	mp_crypto_mask_rng_t rng;
+	static uint32_t s1[2][MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static uint32_t s2[2][MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static uint32_t t0[2][MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static uint32_t A[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static uint32_t y[2][MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static uint32_t w[2][MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static uint32_t p0[MP_CRYPTO_MLDSA_N], p1[MP_CRYPTO_MLDSA_N];
+	static uint32_t u0[MP_CRYPTO_MLDSA_N], u1[MP_CRYPTO_MLDSA_N];
+	static uint32_t chat_hat[MP_CRYPTO_MLDSA_N];
+	static int32_t cpoly[MP_CRYPTO_MLDSA_N];
+	static int32_t hint[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
+	static uint8_t hb0[_SCA_HBYTES], hb1[_SCA_HBYTES];
+	static int32_t zopen[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static uint8_t chat[MP_CRYPTO_MLDSA_CHASH];
+	static uint8_t rho0[64], rho1[64];
+	uint8_t rho[32], tr[64], mu[64];
+	unsigned int ret = 0;
+	unsigned int k, i, n;
+
+	if(!priv || !sig || !rnd || (len && !msg))
+		return(0);
+	if(mp_crypto_mask_start(&rng) != TRUE)
+		return(0);
+	memcpy(_sca_scratch, priv, MP_CRYPTO_MLDSA_PRIV);
+	_sca_refresh_k(&rng, _sca_scratch + _SK_K0, _sca_scratch + _SK_K1);
+	_sca_refresh_vec(&rng, _sca_scratch + _SK_S1_0, _sca_scratch + _SK_S1_1, MP_CRYPTO_MLDSA_S1_N);
+	_sca_refresh_vec(&rng, _sca_scratch + _SK_S2_0, _sca_scratch + _SK_S2_1, MP_CRYPTO_MLDSA_S2_N);
+	_sca_refresh_vec(&rng, _sca_scratch + _SK_T0_0, _sca_scratch + _SK_T0_1, MP_CRYPTO_MLDSA_T0_N);
+	_sca_load_vec(s1[0], s1[1], _sca_scratch + _SK_S1_0, _sca_scratch + _SK_S1_1, MP_CRYPTO_MLDSA_S1_N);
+	_sca_load_vec(s2[0], s2[1], _sca_scratch + _SK_S2_0, _sca_scratch + _SK_S2_1, MP_CRYPTO_MLDSA_S2_N);
+	_sca_load_vec(t0[0], t0[1], _sca_scratch + _SK_T0_0, _sca_scratch + _SK_T0_1, MP_CRYPTO_MLDSA_T0_N);
+	memcpy(rho, _sca_scratch + _SK_RHO, 32);
+	memcpy(tr, _sca_scratch + _SK_TR, 64);
+	mp_ct_public_mem(rho, sizeof(rho));
+	mp_ct_public_mem(tr, sizeof(tr));
+	_sca_ntt_shares(s1[0], s1[1], MP_CRYPTO_MLDSA_L);
+	_sca_ntt_shares(s2[0], s2[1], MP_CRYPTO_MLDSA_K);
+	_sca_ntt_shares(t0[0], t0[1], MP_CRYPTO_MLDSA_K);
+	_expandA(A, rho);
+	_h_mu(mu, tr, msg, len);
+	_sca_rhopp(&rng, rho0, rho1, _sca_scratch + _SK_K0, _sca_scratch + _SK_K1, rnd, mu);
+
+	for(k = 0; ; k += MP_CRYPTO_MLDSA_L) {
+		uint32_t zbadb[2], r0badb[2];
+		uint32_t zbad, r0bad;
+
+		if(k > 2000)
+			goto out;
+		_sca_expand_y(&rng, y, rho0, rho1, k);
+		_sca_matvec(w, A, y);
+		_sca_chat(&rng, chat, mu, w);
+		_sampleinball(cpoly, chat, MP_CRYPTO_MLDSA_CHASH);
+		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+			chat_hat[n] = _modq_i(cpoly[n]);
+		_ntt(chat_hat);
+
+		zbadb[0] = 0;
+		zbadb[1] = 0;
+		for(i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
+			_sca_mul_intt(p0, p1, chat_hat, s1[0] + i * MP_CRYPTO_MLDSA_N, s1[1] + i * MP_CRYPTO_MLDSA_N);
+			_sca_perm(&rng, MP_CRYPTO_MLDSA_N);
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+				unsigned int c = _sca_ord[n];
+				unsigned int o = i * MP_CRYPTO_MLDSA_N + c;
+
+				y[0][o] = mp_ct_barrier(_addmod(y[0][o], p0[c]));
+				y[1][o] = mp_ct_barrier(_addmod(y[1][o], p1[c]));
+				MP_CRYPTO_MASK_PROBE(y[0][o]);
+				_sca_mod_exceed(&rng, zbadb, y[0][o], y[1][o], (uint32_t)(MP_CRYPTO_MLDSA_GAMMA1 - MP_CRYPTO_MLDSA_BETA));
+			}
+		}
+		zbad = _sca_open_bit(zbadb);
+
+		r0badb[0] = 0;
+		r0badb[1] = 0;
+		for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+			_sca_mul_intt(p0, p1, chat_hat, s2[0] + i * MP_CRYPTO_MLDSA_N, s2[1] + i * MP_CRYPTO_MLDSA_N);
+			_sca_perm(&rng, MP_CRYPTO_MLDSA_N);
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+				uint32_t r0s[2];
+				unsigned int c = _sca_ord[n];
+				uint32_t rw0 = _submod(w[0][i * MP_CRYPTO_MLDSA_N + c], p0[c]);
+				uint32_t rw1 = _submod(w[1][i * MP_CRYPTO_MLDSA_N + c], p1[c]);
+
+				_sca_low(&rng, r0s, rw0, rw1);
+				_sca_abs_exceed(&rng, r0badb, r0s, (uint32_t)(MP_CRYPTO_MLDSA_GAMMA2 - MP_CRYPTO_MLDSA_BETA));
+				mp_crypto_wipe(r0s, sizeof(r0s));
+			}
+		}
+		r0bad = _sca_open_bit(r0badb);
+		if((zbad | r0bad) != 0)
+			continue;
+
+		{
+			uint32_t t0badb[2], sum[2], wbad[2];
+			uint32_t reject;
+
+			t0badb[0] = 0;
+			t0badb[1] = 0;
+			sum[0] = 0;
+			sum[1] = 0;
+			memset(hb0, 0, sizeof(hb0));
+			memset(hb1, 0, sizeof(hb1));
+			for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+				_sca_mul_intt(u0, u1, chat_hat, t0[0] + i * MP_CRYPTO_MLDSA_N, t0[1] + i * MP_CRYPTO_MLDSA_N);
+				_sca_mul_intt(p0, p1, chat_hat, s2[0] + i * MP_CRYPTO_MLDSA_N, s2[1] + i * MP_CRYPTO_MLDSA_N);
+				_sca_perm(&rng, MP_CRYPTO_MLDSA_N);
+				for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+					uint32_t full[2], base[2], hfull[2], hbase[2], bit[2];
+					unsigned int c = _sca_ord[n];
+					unsigned int o = i * MP_CRYPTO_MLDSA_N + c;
+					unsigned int p = o >> 3;
+					unsigned int s = o & 7u;
+
+					_sca_mod_exceed(&rng, t0badb, u0[c], u1[c], (uint32_t)MP_CRYPTO_MLDSA_GAMMA2);
+					base[0] = _submod(w[0][o], p0[c]);
+					base[1] = _submod(w[1][o], p1[c]);
+					full[0] = _addmod(base[0], u0[c]);
+					full[1] = _addmod(base[1], u1[c]);
+					_sca_high(&rng, hfull, full[0], full[1]);
+					_sca_high(&rng, hbase, base[0], base[1]);
+					_sca_neq_bit(&rng, bit, hfull, hbase);
+					bit[0] = mp_ct_barrier(bit[0]);
+					bit[1] = mp_ct_barrier(bit[1]);
+					MP_CRYPTO_MASK_PROBE(bit[0]);
+					hb0[p] = (uint8_t)(hb0[p] | (uint8_t)((bit[0] & 1u) << s));
+					hb1[p] = (uint8_t)(hb1[p] | (uint8_t)((bit[1] & 1u) << s));
+					_sca_count_bit(&rng, sum, bit);
+					mp_crypto_wipe(full, sizeof(full));
+					mp_crypto_wipe(base, sizeof(base));
+					mp_crypto_wipe(hfull, sizeof(hfull));
+					mp_crypto_wipe(hbase, sizeof(hbase));
+					mp_crypto_wipe(bit, sizeof(bit));
+				}
+			}
+			mp_crypto_mask_a2b(&rng, sum, 32);
+			_sca_ge_bit(&rng, wbad, sum, (uint32_t)MP_CRYPTO_MLDSA_OMEGA + 1u);
+			_sca_or_bit(&rng, t0badb, wbad);
+			reject = _sca_open_bit(t0badb);
+			mp_crypto_wipe(sum, sizeof(sum));
+			mp_crypto_wipe(wbad, sizeof(wbad));
+			if(reject != 0) {
+				mp_crypto_wipe(hb0, sizeof(hb0));
+				mp_crypto_wipe(hb1, sizeof(hb1));
+				continue;
+			}
+			for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+				for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+					unsigned int o = i * MP_CRYPTO_MLDSA_N + n;
+					uint32_t b[2];
+
+					b[0] = (uint32_t)((hb0[o >> 3] >> (o & 7)) & 1u);
+					b[1] = (uint32_t)((hb1[o >> 3] >> (o & 7)) & 1u);
+					hint[i][n] = (int32_t)_sca_open_bit(b);
+				}
+			}
+			mp_crypto_wipe(hb0, sizeof(hb0));
+			mp_crypto_wipe(hb1, sizeof(hb1));
+		}
+
+		for(i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+				unsigned int o = i * MP_CRYPTO_MLDSA_N + n;
+				uint32_t zm = _addmod(mp_ct_barrier(y[0][o]), mp_ct_barrier(y[1][o]));
+
+				zopen[o] = _cmod((int32_t)zm);
+			}
+		}
+		_sigencode(sig, chat, zopen, (const int32_t (*)[MP_CRYPTO_MLDSA_N])hint);
+		ret = MP_CRYPTO_MLDSA_SIG_SIZE;
+		goto out;
+	}
+out:
+	if(ret && commit)
+		memcpy(commit, _sca_scratch, MP_CRYPTO_MLDSA_PRIV);
+	mp_crypto_mask_stop(&rng);
+	mp_crypto_wipe(_sca_scratch, sizeof(_sca_scratch));
+	mp_crypto_wipe(rho, sizeof(rho));
+	mp_crypto_wipe(tr, sizeof(tr));
+	mp_crypto_wipe(mu, sizeof(mu));
+	mp_crypto_wipe(rho0, sizeof(rho0));
+	mp_crypto_wipe(rho1, sizeof(rho1));
+	mp_crypto_wipe(s1, sizeof(s1));
+	mp_crypto_wipe(s2, sizeof(s2));
+	mp_crypto_wipe(t0, sizeof(t0));
+	mp_crypto_wipe(y, sizeof(y));
+	mp_crypto_wipe(w, sizeof(w));
+	mp_crypto_wipe(p0, sizeof(p0));
+	mp_crypto_wipe(p1, sizeof(p1));
+	mp_crypto_wipe(u0, sizeof(u0));
+	mp_crypto_wipe(u1, sizeof(u1));
+	mp_crypto_wipe(chat_hat, sizeof(chat_hat));
+	mp_crypto_wipe(cpoly, sizeof(cpoly));
+	mp_crypto_wipe(hint, sizeof(hint));
+	mp_crypto_wipe(hb0, sizeof(hb0));
+	mp_crypto_wipe(hb1, sizeof(hb1));
+	mp_crypto_wipe(zopen, sizeof(zopen));
+	mp_crypto_wipe(chat, sizeof(chat));
+	return(ret);
+}
+
+/* One polynomial of ExpandS. The accept bit is the only opened value. */
+static void _sca_expand_one(mp_crypto_mask_rng_t *rng, uint32_t *c0, uint32_t *c1, const uint8_t r0[64], const uint8_t r1[64], unsigned int nonce) {
+	static mp_crypto_mask_keccak_t ctx;
+	uint8_t idx[2];
+	unsigned int i = 0;
+
+	idx[0] = (uint8_t)(nonce & 0xFFu);
+	idx[1] = (uint8_t)(nonce >> 8);
+	mp_crypto_mask_keccak_init(&ctx, 136, 0x1Fu);
+	mp_crypto_mask_keccak_absorb(&ctx, rng, r0, r1, 64);
+	mp_crypto_mask_keccak_absorb(&ctx, rng, idx, NULL, 2);
+	while(i < MP_CRYPTO_MLDSA_N) {
+		uint8_t b0, b1;
+		unsigned int half;
+
+		mp_crypto_mask_keccak_squeeze(&ctx, rng, &b0, &b1, 1);
+		for(half = 0; half < 2; half++) {
+			uint32_t nib[2], z[2], ar[2];
+			uint32_t accept;
+
+			nib[0] = half ? ((uint32_t)b0 >> 4) : ((uint32_t)b0 & 15u);
+			_sca_gap(NULL, 0);
+			nib[1] = half ? ((uint32_t)b1 >> 4) : ((uint32_t)b1 & 15u);
+			accept = _sca_eta(rng, z, nib);
+			_sca_signed_to_arith(rng, ar, z);
+			if(accept && i < MP_CRYPTO_MLDSA_N) {
+				c0[i] = ar[0];
+				c1[i] = ar[1];
+				MP_CRYPTO_MASK_PROBE(c1[i]);
+				i++;
+			}
+			mp_crypto_wipe(nib, sizeof(nib));
+			mp_crypto_wipe(z, sizeof(z));
+			mp_crypto_wipe(ar, sizeof(ar));
+		}
+	}
+	mp_crypto_mask_keccak_wipe(&ctx);
+	mp_crypto_wipe(idx, sizeof(idx));
+}
+
+/* (rho, rho', K) = H(xi || k || l). rho is opened. rho' and K stay shares. */
+static void _sca_h_seed(mp_crypto_mask_rng_t *rng, uint8_t rho[32], uint8_t rhop0[64], uint8_t rhop1[64], uint8_t k0[32], uint8_t k1[32], const uint8_t *xi) {
+	static mp_crypto_mask_keccak_t ctx;
+	uint8_t x0[32], x1[32], o0[128], o1[128], kl[2];
+	unsigned int i;
+
+	mp_crypto_mask_fill(rng, x1, sizeof(x1));
+	for(i = 0; i < 32; i++)
+		x0[i] = (uint8_t)(xi[i] ^ x1[i]);
+	kl[0] = (uint8_t)MP_CRYPTO_MLDSA_K;
+	kl[1] = (uint8_t)MP_CRYPTO_MLDSA_L;
+	mp_crypto_mask_keccak_init(&ctx, 136, 0x1Fu);
+	mp_crypto_mask_keccak_absorb(&ctx, rng, x0, x1, 32);
+	mp_crypto_mask_keccak_absorb(&ctx, rng, kl, NULL, 2);
+	mp_crypto_mask_keccak_squeeze(&ctx, rng, o0, o1, 128);
+	mp_crypto_mask_keccak_wipe(&ctx);
+	for(i = 0; i < 32; i++)
+		rho[i] = (uint8_t)(o0[i] ^ o1[i]);
+	mp_ct_public_mem(rho, 32);
+	memcpy(rhop0, o0 + 32, 64);
+	memcpy(rhop1, o1 + 32, 64);
+	memcpy(k0, o0 + 96, 32);
+	memcpy(k1, o1 + 96, 32);
+	mp_crypto_wipe(x0, sizeof(x0));
+	mp_crypto_wipe(x1, sizeof(x1));
+	mp_crypto_wipe(o0, sizeof(o0));
+	mp_crypto_wipe(o1, sizeof(o1));
+	mp_crypto_wipe(kl, sizeof(kl));
+}
+
+/* t = A*s1 + s2, one share then the other. s1 is NTT'd in place. */
+static void _sca_t_from_s(uint32_t t[2][MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N], const uint32_t *A, uint32_t s1[2][MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N], const uint32_t s2[2][MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N]) {
+	static uint32_t acc[MP_CRYPTO_MLDSA_N], prod[MP_CRYPTO_MLDSA_N];
+	unsigned int s, i, j, n;
+
+	for(s = 0; s < 2; s++) {
+		for(i = 0; i < MP_CRYPTO_MLDSA_L; i++)
+			_ntt(s1[s] + i * MP_CRYPTO_MLDSA_N);
+		for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+				acc[n] = 0;
+			for(j = 0; j < MP_CRYPTO_MLDSA_L; j++) {
+				const uint32_t *row = A + (i * MP_CRYPTO_MLDSA_L + j) * MP_CRYPTO_MLDSA_N;
+				const uint32_t *col = s1[s] + j * MP_CRYPTO_MLDSA_N;
+
+				for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+					prod[n] = _mulmod(row[n], col[n]);
+				for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+					acc[n] = _addmod(acc[n], prod[n]);
+			}
+			_intt(acc);
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+				t[s][i * MP_CRYPTO_MLDSA_N + n] = mp_ct_barrier(_addmod(acc[n], s2[s][i * MP_CRYPTO_MLDSA_N + n]));
+		}
+		_sca_gap(acc, sizeof(acc));
+	}
+	mp_crypto_wipe(prod, sizeof(prod));
+}
+
+static mp_ret_t _mldsa_keypair_sca(const void *seed, unsigned int seedlen, void *priv, void *pub) {
+	static uint32_t A[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static uint32_t s1[2][MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static uint32_t s2[2][MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static uint32_t tcol[2][MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static int32_t t1[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
+	static uint8_t pk[MP_CRYPTO_MLDSA_PK_SIZE];
+	uint8_t rho[32], rhop0[64], rhop1[64], k0[32], k1[32], tr[64];
+	mp_crypto_mask_rng_t rng;
+	mp_ret_t ret = FALSE;
+	unsigned int i, n;
+
+	if(!seed || !priv || !pub || seedlen < 32)
+		return(FALSE);
+	if(mp_crypto_mask_start(&rng) != TRUE)
+		return(FALSE);
+	_sca_h_seed(&rng, rho, rhop0, rhop1, k0, k1, seed);
+	_expandA(A, rho);
+	for(i = 0; i < MP_CRYPTO_MLDSA_L; i++)
+		_sca_expand_one(&rng, s1[0] + i * MP_CRYPTO_MLDSA_N, s1[1] + i * MP_CRYPTO_MLDSA_N, rhop0, rhop1, i);
+	for(i = 0; i < MP_CRYPTO_MLDSA_K; i++)
+		_sca_expand_one(&rng, s2[0] + i * MP_CRYPTO_MLDSA_N, s2[1] + i * MP_CRYPTO_MLDSA_N, rhop0, rhop1, MP_CRYPTO_MLDSA_L + i);
+	memcpy(_sca_scratch + _SK_RHO, rho, 32);
+	memcpy(_sca_scratch + _SK_K0, k0, 32);
+	memcpy(_sca_scratch + _SK_K1, k1, 32);
+	_sca_store_vec(_sca_scratch + _SK_S1_0, _sca_scratch + _SK_S1_1, s1[0], s1[1], MP_CRYPTO_MLDSA_S1_N);
+	_sca_store_vec(_sca_scratch + _SK_S2_0, _sca_scratch + _SK_S2_1, s2[0], s2[1], MP_CRYPTO_MLDSA_S2_N);
+	_sca_t_from_s(tcol, A, s1, s2);
+	for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+		_sca_perm(&rng, MP_CRYPTO_MLDSA_N);
+		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+			unsigned int c = _sca_ord[n];
+			uint32_t hi, lo[2];
+
+			_sca_power2round(&rng, &hi, lo, tcol[0][i * MP_CRYPTO_MLDSA_N + c], tcol[1][i * MP_CRYPTO_MLDSA_N + c]);
+			t1[i][c] = (int32_t)hi;
+			s2[0][i * MP_CRYPTO_MLDSA_N + c] = lo[0];
+			s2[1][i * MP_CRYPTO_MLDSA_N + c] = lo[1];
+			mp_crypto_wipe(lo, sizeof(lo));
+		}
+	}
+	_sca_store_vec(_sca_scratch + _SK_T0_0, _sca_scratch + _SK_T0_1, s2[0], s2[1], MP_CRYPTO_MLDSA_T0_N);
+	_pkencode(pk, rho, t1);
+	mp_ct_public_mem(pk, sizeof(pk));
+	mp_crypto_shake256(tr, 64, pk, MP_CRYPTO_MLDSA_PK_SIZE);
+	mp_ct_public_mem(tr, sizeof(tr));
+	memcpy(_sca_scratch + _SK_TR, tr, 64);
+	memcpy(priv, _sca_scratch, MP_CRYPTO_MLDSA_PRIV);
+	memcpy(pub, pk, MP_CRYPTO_MLDSA_PK_SIZE);
+	ret = TRUE;
+	mp_crypto_mask_stop(&rng);
+	mp_crypto_wipe(_sca_scratch, sizeof(_sca_scratch));
+	mp_crypto_wipe(rho, sizeof(rho));
+	mp_crypto_wipe(rhop0, sizeof(rhop0));
+	mp_crypto_wipe(rhop1, sizeof(rhop1));
+	mp_crypto_wipe(k0, sizeof(k0));
+	mp_crypto_wipe(k1, sizeof(k1));
+	mp_crypto_wipe(tr, sizeof(tr));
+	mp_crypto_wipe(s1, sizeof(s1));
+	mp_crypto_wipe(s2, sizeof(s2));
+	mp_crypto_wipe(tcol, sizeof(tcol));
+	mp_crypto_wipe(pk, sizeof(pk));
+	return(ret);
+}
+
+static void _sca_split_centered(mp_crypto_mask_rng_t *rng, uint8_t *p0, uint8_t *p1, const int32_t *c, unsigned int n) {
+	unsigned int i;
+
+	for(i = 0; i < n; i++) {
+		uint32_t v = _modq_i(c[i]);
+		uint32_t r = _sca_uniform_q(rng);
+		uint32_t o;
+
+		_sca_put24(p0 + MP_CRYPTO_MLDSA_SHARE24 * i, r);
+		_sca_gap(NULL, 0);
+		o = _submod(v, r);
+		_sca_put24(p1 + MP_CRYPTO_MLDSA_SHARE24 * i, o);
+		MP_CRYPTO_MASK_PROBE(o);
+	}
+}
+
+static void _sca_join_vec(int32_t *out, const uint8_t *p0, const uint8_t *p1, unsigned int n) {
+	unsigned int i;
+
+	for(i = 0; i < n; i++) {
+		uint32_t a = _sca_get24(p0 + MP_CRYPTO_MLDSA_SHARE24 * i);
+
+		_sca_gap(NULL, 0);
+		out[i] = _cmod((int32_t)_addmod(a, _sca_get24(p1 + MP_CRYPTO_MLDSA_SHARE24 * i)));
+	}
+}
+
+static mp_ret_t _mldsa_import_locked(const void *fips, void *priv) {
+	static int32_t s1[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static int32_t s2[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static int32_t t0[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
+	uint8_t rho[32], K[32], tr[64];
+	mp_crypto_mask_rng_t rng;
+	unsigned int i;
+
+	if(mp_crypto_mask_start(&rng) != TRUE)
+		return(FALSE);
+	_skdecode(rho, K, tr, s1, s2, t0, fips);
+	memcpy(_sca_scratch + _SK_RHO, rho, 32);
+	memcpy(_sca_scratch + _SK_TR, tr, 64);
+	mp_crypto_mask_fill(&rng, _sca_scratch + _SK_K0, 32);
+	_sca_gap(NULL, 0);
+	for(i = 0; i < 32; i++)
+		_sca_scratch[_SK_K1 + i] = (uint8_t)(K[i] ^ _sca_scratch[_SK_K0 + i]);
+	_sca_split_centered(&rng, _sca_scratch + _SK_S1_0, _sca_scratch + _SK_S1_1, s1, MP_CRYPTO_MLDSA_S1_N);
+	_sca_split_centered(&rng, _sca_scratch + _SK_S2_0, _sca_scratch + _SK_S2_1, s2, MP_CRYPTO_MLDSA_S2_N);
+	_sca_split_centered(&rng, _sca_scratch + _SK_T0_0, _sca_scratch + _SK_T0_1, &t0[0][0], MP_CRYPTO_MLDSA_T0_N);
+	memcpy(priv, _sca_scratch, MP_CRYPTO_MLDSA_PRIV);
+	mp_crypto_mask_stop(&rng);
+	mp_crypto_wipe(_sca_scratch, sizeof(_sca_scratch));
+	mp_crypto_wipe(rho, sizeof(rho));
+	mp_crypto_wipe(K, sizeof(K));
+	mp_crypto_wipe(tr, sizeof(tr));
+	mp_crypto_wipe(s1, sizeof(s1));
+	mp_crypto_wipe(s2, sizeof(s2));
+	mp_crypto_wipe(t0, sizeof(t0));
+	return(TRUE);
+}
+
+static mp_ret_t _mldsa_export_locked(const void *priv, void *fips) {
+	static int32_t s1[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static int32_t s2[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static int32_t t0[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
+	uint8_t rho[32], K[32], tr[64];
+	const uint8_t *key = priv;
+	mp_crypto_mask_rng_t rng;
+	unsigned int i;
+
+	if(mp_crypto_mask_start(&rng) != TRUE)
+		return(FALSE);
+	memcpy(rho, key + _SK_RHO, 32);
+	memcpy(tr, key + _SK_TR, 64);
+	for(i = 0; i < 32; i++)
+		K[i] = (uint8_t)(key[_SK_K0 + i] ^ key[_SK_K1 + i]);
+	_sca_join_vec(s1, key + _SK_S1_0, key + _SK_S1_1, MP_CRYPTO_MLDSA_S1_N);
+	_sca_join_vec(s2, key + _SK_S2_0, key + _SK_S2_1, MP_CRYPTO_MLDSA_S2_N);
+	_sca_join_vec(&t0[0][0], key + _SK_T0_0, key + _SK_T0_1, MP_CRYPTO_MLDSA_T0_N);
+	mp_ct_public_mem(rho, sizeof(rho));
+	mp_ct_public_mem(tr, sizeof(tr));
+	mp_ct_public_mem(K, sizeof(K));
+	mp_ct_public_mem(s1, sizeof(s1));
+	mp_ct_public_mem(s2, sizeof(s2));
+	mp_ct_public_mem(t0, sizeof(t0));
+	_skencode(fips, rho, K, tr, s1, s2, t0);
+	mp_crypto_mask_stop(&rng);
+	mp_crypto_wipe(rho, sizeof(rho));
+	mp_crypto_wipe(K, sizeof(K));
+	mp_crypto_wipe(tr, sizeof(tr));
+	mp_crypto_wipe(s1, sizeof(s1));
+	mp_crypto_wipe(s2, sizeof(s2));
+	mp_crypto_wipe(t0, sizeof(t0));
+	return(TRUE);
+}
+
+mp_ret_t mp_crypto_mldsa_priv_import(const void *fips, unsigned int fipslen, void *priv, unsigned int privsize) {
+	mp_crypto_lock_t key;
+	mp_ret_t ret;
+
+	if(!fips || !priv || fipslen != MP_CRYPTO_MLDSA_SK_SIZE || privsize < MP_CRYPTO_MLDSA_PRIV)
+		return(FALSE);
+	key = mp_crypto_lock();
+	ret = _mldsa_import_locked(fips, priv);
+	mp_crypto_unlock(key);
+	return(ret);
+}
+
+mp_ret_t mp_crypto_mldsa_priv_export(const void *priv, unsigned int privlen, void *fips, unsigned int fipssize) {
+	mp_crypto_lock_t key;
+	mp_ret_t ret;
+
+	if(!priv || !fips || privlen != MP_CRYPTO_MLDSA_PRIV || fipssize < MP_CRYPTO_MLDSA_SK_SIZE)
+		return(FALSE);
+	key = mp_crypto_lock();
+	ret = _mldsa_export_locked(priv, fips);
+	mp_crypto_unlock(key);
+	return(ret);
+}
+
+#endif /* MP_CRYPTO_SCA */
+
+static unsigned int _mldsa_sign_locked(const void *priv, const void *msg, unsigned int len, const uint8_t rnd[32], uint8_t *sig) {
+#ifdef MP_CRYPTO_SCA
+	return(_mldsa_sign_sca(priv, (uint8_t *)priv, msg, len, rnd, sig));
+#else
+	uint8_t rho[32], K[32], tr[64], mu[64], rhopp[64];
+	static int32_t s1[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static int32_t s2[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static int32_t t0[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
+	static uint32_t s1hat[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static uint32_t s2hat[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static uint32_t t0hat[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static uint32_t Ahat[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static int32_t y[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static uint32_t yhat[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static uint32_t what[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static uint32_t w[MP_CRYPTO_MLDSA_K * MP_CRYPTO_MLDSA_N];
+	static int32_t w1[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
+	static int32_t z[MP_CRYPTO_MLDSA_L * MP_CRYPTO_MLDSA_N];
+	static int32_t h[MP_CRYPTO_MLDSA_K][MP_CRYPTO_MLDSA_N];
+	static int32_t c[MP_CRYPTO_MLDSA_N];
+	static uint32_t chat_hat[MP_CRYPTO_MLDSA_N];
+	static uint32_t tmp[MP_CRYPTO_MLDSA_N];
+	static uint32_t t0p_hat[MP_CRYPTO_MLDSA_N];
+	static uint32_t s2p_hat[MP_CRYPTO_MLDSA_N];
+	static uint8_t chat[MP_CRYPTO_MLDSA_CHASH];
+	static uint8_t w1b[1024];
+	unsigned int w1bytes = MP_CRYPTO_MLDSA_K * 32 * _bitlen(_HM - 1);
+	unsigned int ret = 0;
+	unsigned int k, i, n;
+
+	_skdecode(rho, K, tr, s1, s2, t0, priv);
+	for(i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
+		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+			s1hat[i * MP_CRYPTO_MLDSA_N + n] = _modq_i(s1[i * MP_CRYPTO_MLDSA_N + n]);
+		_ntt(&s1hat[i * MP_CRYPTO_MLDSA_N]);
+	}
+	for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+			s2hat[i * MP_CRYPTO_MLDSA_N + n] = _modq_i(s2[i * MP_CRYPTO_MLDSA_N + n]);
+		_ntt(&s2hat[i * MP_CRYPTO_MLDSA_N]);
+		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+			t0hat[i * MP_CRYPTO_MLDSA_N + n] = _modq_i(t0[i][n]);
+		_ntt(&t0hat[i * MP_CRYPTO_MLDSA_N]);
+	}
+	_expandA(Ahat, rho);
+	_h_mu(mu, tr, msg, len);
+	_h_rhopp(rhopp, K, rnd, mu);
+
+	for(k = 0; ; k += MP_CRYPTO_MLDSA_L) {
+		uint32_t zbad = 0, r0bad = 0;
+
+		if(k > 2000)
+			goto out;
+		_expandmask(y, rhopp, k);
+		for(i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+				yhat[i * MP_CRYPTO_MLDSA_N + n] = _modq_i(y[i * MP_CRYPTO_MLDSA_N + n]);
+			_ntt(&yhat[i * MP_CRYPTO_MLDSA_N]);
+		}
+		_matvec_ntt(what, Ahat, yhat);
+		for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+			memcpy(&w[i * MP_CRYPTO_MLDSA_N], &what[i * MP_CRYPTO_MLDSA_N], MP_CRYPTO_MLDSA_N * sizeof(uint32_t));
+			_intt(&w[i * MP_CRYPTO_MLDSA_N]);
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+				w1[i][n] = (int32_t)_highbits(w[i * MP_CRYPTO_MLDSA_N + n]);
+		}
+		_w1encode(w1b, (const int32_t (*)[MP_CRYPTO_MLDSA_N])w1);
+		_h_chat(chat, mu, w1b, w1bytes);
+		_sampleinball(c, chat, MP_CRYPTO_MLDSA_CHASH);
+		for(n = 0; n < MP_CRYPTO_MLDSA_N; n++)
+			chat_hat[n] = _modq_i(c[n]);
+		_ntt(chat_hat);
+
+		/* z = y + NTT^-1(c o s1); r0 = LowBits(w - NTT^-1(c o s2)) */
+		for(i = 0; i < MP_CRYPTO_MLDSA_L; i++) {
+			_pmul(tmp, chat_hat, &s1hat[i * MP_CRYPTO_MLDSA_N]);
+			_intt(tmp);
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+				int32_t v = _cmod((int32_t)tmp[n] + y[i * MP_CRYPTO_MLDSA_N + n]);
+
+				z[i * MP_CRYPTO_MLDSA_N + n] = v;
+				zbad |= _abs_ge(v, (uint32_t)(MP_CRYPTO_MLDSA_GAMMA1 - MP_CRYPTO_MLDSA_BETA));
+			}
+		}
+		for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+			_pmul(tmp, chat_hat, &s2hat[i * MP_CRYPTO_MLDSA_N]);
+			_intt(tmp);
+			for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+				int32_t s2p = _cmod((int32_t)tmp[n]);
+				uint32_t r = _submod(w[i * MP_CRYPTO_MLDSA_N + n], _modq_i(s2p));
+				int32_t r0 = _lowbits(r);
+
+				r0bad |= _abs_ge(r0, (uint32_t)(MP_CRYPTO_MLDSA_GAMMA2 - MP_CRYPTO_MLDSA_BETA));
+			}
+		}
+		if(mp_ct_public(zbad | r0bad) == 0) {
+			uint32_t t0bad = 0;
+			unsigned int hw = 0;
+
+			memset(h, 0, sizeof(h));
+			for(i = 0; i < MP_CRYPTO_MLDSA_K; i++) {
+				_pmul(t0p_hat, chat_hat, &t0hat[i * MP_CRYPTO_MLDSA_N]);
+				_intt(t0p_hat);
+				_pmul(s2p_hat, chat_hat, &s2hat[i * MP_CRYPTO_MLDSA_N]);
+				_intt(s2p_hat);
+				for(n = 0; n < MP_CRYPTO_MLDSA_N; n++) {
+					int32_t t0p = _cmod((int32_t)t0p_hat[n]);
+					int32_t s2p = _cmod((int32_t)s2p_hat[n]);
+					uint32_t r = _addmod(_submod(w[i * MP_CRYPTO_MLDSA_N + n], _modq_i(s2p)), _modq_i(t0p));
+
+					t0bad |= _abs_ge(t0p, (uint32_t)MP_CRYPTO_MLDSA_GAMMA2);
+					h[i][n] = (int32_t)_makehint(-t0p, r);
+					hw += (unsigned int)h[i][n];
+				}
+			}
+			if(mp_ct_public(t0bad | mp_ct_lt((uint32_t)MP_CRYPTO_MLDSA_OMEGA, hw)) == 0) {
+				_sigencode(sig, chat, z, (const int32_t (*)[MP_CRYPTO_MLDSA_N])h);
+				ret = MP_CRYPTO_MLDSA_SIG_SIZE;
+				goto out;
+			}
+		}
+	}
+out:
+	mp_crypto_wipe(rho, sizeof(rho));
+	mp_crypto_wipe(K, sizeof(K));
+	mp_crypto_wipe(tr, sizeof(tr));
+	mp_crypto_wipe(mu, sizeof(mu));
+	mp_crypto_wipe(rhopp, sizeof(rhopp));
+	mp_crypto_wipe(s1, sizeof(s1));
+	mp_crypto_wipe(s2, sizeof(s2));
+	mp_crypto_wipe(t0, sizeof(t0));
+	mp_crypto_wipe(s1hat, sizeof(s1hat));
+	mp_crypto_wipe(s2hat, sizeof(s2hat));
+	mp_crypto_wipe(t0hat, sizeof(t0hat));
+	mp_crypto_wipe(y, sizeof(y));
+	mp_crypto_wipe(yhat, sizeof(yhat));
+	mp_crypto_wipe(what, sizeof(what));
+	mp_crypto_wipe(w, sizeof(w));
+	mp_crypto_wipe(w1, sizeof(w1));
+	mp_crypto_wipe(z, sizeof(z));
+	mp_crypto_wipe(h, sizeof(h));
+	mp_crypto_wipe(c, sizeof(c));
+	mp_crypto_wipe(chat_hat, sizeof(chat_hat));
+	mp_crypto_wipe(tmp, sizeof(tmp));
+	mp_crypto_wipe(t0p_hat, sizeof(t0p_hat));
+	mp_crypto_wipe(s2p_hat, sizeof(s2p_hat));
+	mp_crypto_wipe(chat, sizeof(chat));
+	mp_crypto_wipe(w1b, sizeof(w1b));
+	return(ret);
+#endif
+}
+
+
+/**
+ * @brief Sign with an explicit nonce
+ *
+ * FIPS 204 Sign_internal. rnd is mixed into rho''. Thirty-two zero bytes
+ * reproduce the deterministic signature.
+ *
+ * @param[in,out] priv Secret key, MP_CRYPTO_MLDSA_PRIV bytes. With MP_CRYPTO_SCA the refreshed shares are written in one pass when the call succeeds
+ * @param[in] msg Message
+ * @param[in] len Message length
+ * @param[in] rnd 32-byte nonce
+ * @param[out] sig MP_CRYPTO_MLDSA_SIG_SIZE bytes
+ * @return The signature size, or 0 on failure. With MP_CRYPTO_SCA, also 0
+ *         when the mask entropy is missing; sig and priv are not written.
+ */
+unsigned int mp_crypto_mldsa_sign_rnd(const void *priv, const void *msg, unsigned int len, const uint8_t rnd[32], uint8_t *sig) {
 	mp_crypto_lock_t key;
 	unsigned int ret;
 
 	key = mp_crypto_lock();
-	ret = _mldsa_sign_locked(priv, msg, len, sig);
+	ret = _mldsa_sign_locked(priv, msg, len, rnd, sig);
+	mp_crypto_unlock(key);
+	return(ret);
+}
+
+/**
+ * @brief Sign
+ *
+ * Hedged. Draws rnd with mp_crypto_rng_bytes() when the RNG module is in
+ * the build and MP_CRYPTO_MLDSA_DETERMINISTIC is off, and returns 0 when
+ * that draw fails. With no RNG module, or with the setting on, rnd is 0.
+ *
+ * @param[in,out] priv Secret key, MP_CRYPTO_MLDSA_PRIV bytes. With MP_CRYPTO_SCA the refreshed shares are written in one pass when the call succeeds
+ * @param[in] msg Message
+ * @param[in] len Message length
+ * @param[out] sig MP_CRYPTO_MLDSA_SIG_SIZE bytes
+ * @return The signature size, or 0 on failure. With MP_CRYPTO_SCA, also 0
+ *         when the mask entropy is missing; sig and priv are not written.
+ */
+static int _mldsa_rnd(uint8_t rnd[32]) {
+#ifdef MP_CRYPTO_MLDSA_DETERMINISTIC
+	memset(rnd, 0, 32);
+	return(1);
+#elif defined(SUPPORT_COMMON_CRYPTO_RNG)
+	if(mp_crypto_rng_bytes(rnd, 32) != TRUE) {
+		static mp_bool_t said;
+
+		if(said == NO) {
+			mp_printk("ML-DSA: the RNG refused the hedged nonce");
+			said = YES;
+		}
+		return(0);
+	}
+	return(1);
+#else
+	memset(rnd, 0, 32);
+	return(1);
+#endif
+}
+
+unsigned int mp_crypto_mldsa_sign(const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
+	mp_crypto_lock_t key;
+	uint8_t rnd[32];
+	unsigned int ret;
+
+	key = mp_crypto_lock();
+	ret = 0;
+	if(_mldsa_rnd(rnd))
+		ret = _mldsa_sign_locked(priv, msg, len, rnd, sig);
+	mp_crypto_wipe(rnd, sizeof(rnd));
+	mp_crypto_unlock(key);
+	return(ret);
+}
+
+/**
+ * @brief Sign into a second key buffer
+ *
+ * Same rnd rule as mp_crypto_mldsa_sign. priv is not written. With
+ * MP_CRYPTO_SCA, priv_out receives the refreshed shares. Without it,
+ * priv_out receives a copy of priv. The two buffers do not overlap.
+ *
+ * @param[in] priv Secret key, MP_CRYPTO_MLDSA_PRIV bytes
+ * @param[out] priv_out Refreshed key, or a copy when MP_CRYPTO_SCA is off
+ * @param[in] msg Message
+ * @param[in] len Message length
+ * @param[out] sig MP_CRYPTO_MLDSA_SIG_SIZE bytes
+ * @return The signature size, or 0 on failure. Nothing is written on failure.
+ */
+unsigned int mp_crypto_mldsa_sign_to(const void *priv, void *priv_out, const void *msg, unsigned int len, uint8_t *sig) {
+	mp_crypto_lock_t key;
+	uint8_t rnd[32];
+	unsigned int ret = 0;
+
+	if(!priv || !priv_out || !sig || (len && !msg))
+		return(0);
+	key = mp_crypto_lock();
+	if(_mldsa_rnd(rnd)) {
+#ifdef MP_CRYPTO_SCA
+		ret = _mldsa_sign_sca(priv, priv_out, msg, len, rnd, sig);
+#else
+		ret = _mldsa_sign_locked(priv, msg, len, rnd, sig);
+		if(ret)
+			memcpy(priv_out, priv, MP_CRYPTO_MLDSA_SK_SIZE);
+#endif
+	}
+	mp_crypto_wipe(rnd, sizeof(rnd));
 	mp_crypto_unlock(key);
 	return(ret);
 }

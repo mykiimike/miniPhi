@@ -124,6 +124,11 @@ mp_bool_t mp_crypto_selftest_mlkem(void) {
 	static uint8_t priv[MP_CRYPTO_MLKEM_PRIV];
 	static uint8_t pub[MP_CRYPTO_MLKEM_PUB];
 	static uint8_t ct[MP_CRYPTO_MLKEM_CT];
+	static uint8_t alt[MP_CRYPTO_MLKEM_PRIV];
+	static uint8_t snap[MP_CRYPTO_MLKEM_PRIV];
+#ifdef MP_CRYPTO_SCA
+	static uint8_t plain[MP_CRYPTO_MLKEM_DK];
+#endif
 	uint8_t seed[64], coins[32], ss[32], back[32];
 	unsigned int i;
 	mp_bool_t ok = NO;
@@ -132,29 +137,57 @@ mp_bool_t mp_crypto_selftest_mlkem(void) {
 		seed[i] = (uint8_t)i;
 	for(i = 0; i < 32; i++)
 		coins[i] = (uint8_t)i;
-	if(mp_crypto_mlkem_keypair(seed, 64, priv, pub) != TRUE)
+	if(mp_crypto_mlkem_keypair(seed, 64, priv, MP_CRYPTO_MLKEM_PRIV, pub, MP_CRYPTO_MLKEM_PUB) != TRUE)
 		goto done;
+#ifdef MP_CRYPTO_SCA
+	if(mp_crypto_mlkem_priv_export(priv, MP_CRYPTO_MLKEM_PRIV, plain, sizeof(plain)) != TRUE)
+		goto done;
+	if(_sha(plain, MP_CRYPTO_MLKEM_DK, _dk) != YES)
+		goto done;
+#else
 	if(_sha(priv, MP_CRYPTO_MLKEM_PRIV, _dk) != YES)
 		goto done;
+#endif
 	if(_sha(pub, MP_CRYPTO_MLKEM_PUB, _ek) != YES)
 		goto done;
-	if(mp_crypto_mlkem_encaps(pub, coins, 32, ss, ct) != MP_CRYPTO_MLKEM_CT)
+	if(mp_crypto_mlkem_encaps(pub, MP_CRYPTO_MLKEM_PUB, coins, 32, ss, MP_CRYPTO_MLKEM_SS, ct, MP_CRYPTO_MLKEM_CT) != MP_CRYPTO_MLKEM_CT)
 		goto done;
 	if(_sha(ct, MP_CRYPTO_MLKEM_CT, _ct) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(ss, _ss, 32) != YES)
 		goto done;
-	if(mp_crypto_mlkem_decaps(priv, ct, MP_CRYPTO_MLKEM_CT, back) != YES)
+	if(mp_crypto_mlkem_decaps(priv, MP_CRYPTO_MLKEM_PRIV, ct, MP_CRYPTO_MLKEM_CT, back, MP_CRYPTO_MLKEM_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, ss, 32) != YES)
 		goto done;
+	{
+		memcpy(snap, priv, sizeof(snap));
+		if(mp_crypto_mlkem_decaps_to(priv, MP_CRYPTO_MLKEM_PRIV, alt, sizeof(alt), ct, MP_CRYPTO_MLKEM_CT, back, MP_CRYPTO_MLKEM_SS) != YES)
+			goto done;
+		if(mp_crypto_selftest_equal(back, ss, 32) != YES)
+			goto done;
+		if(memcmp(priv, snap, sizeof(snap)) != 0)
+			goto done;
+#ifndef MP_CRYPTO_SCA
+		if(memcmp(alt, snap, sizeof(alt)) != 0)
+			goto done;
+#else
+		if(memcmp(alt + MP_CRYPTO_MLKEM_K * MP_CRYPTO_MLKEM_POLY12, snap + MP_CRYPTO_MLKEM_K * MP_CRYPTO_MLKEM_POLY12, MP_CRYPTO_MLKEM_PUB + 32) != 0)
+			goto done;
+#endif
+	}
 	ct[0] ^= 1;
-	if(mp_crypto_mlkem_decaps(priv, ct, MP_CRYPTO_MLKEM_CT, back) != YES)
+	if(mp_crypto_mlkem_decaps(priv, MP_CRYPTO_MLKEM_PRIV, ct, MP_CRYPTO_MLKEM_CT, back, MP_CRYPTO_MLKEM_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, ss, 32) == YES)
 		goto done;
 	ok = YES;
 done:
+#ifdef MP_CRYPTO_SCA
+	memset(plain, 0, sizeof(plain));
+#endif
+	memset(alt, 0, sizeof(alt));
+	memset(snap, 0, sizeof(snap));
 	memset(priv, 0, sizeof(priv));
 	memset(pub, 0, sizeof(pub));
 	memset(ct, 0, sizeof(ct));

@@ -47,6 +47,21 @@
 		#define MP_CRYPTO_SIGN_PUB_MAX 64
 		#define MP_CRYPTO_SIGN_SIG_MAX 64
 	#endif
+	/* ecdsa_p256.h is included before this header. A masked P-256 key is larger than 64. */
+	#if defined(SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P256) && (MP_CRYPTO_ECDSA_P256_PRIV > MP_CRYPTO_SIGN_PRIV_MAX)
+		#undef MP_CRYPTO_SIGN_PRIV_MAX
+		#define MP_CRYPTO_SIGN_PRIV_MAX MP_CRYPTO_ECDSA_P256_PRIV
+	#endif
+	/* ed25519.h is included before this header. A masked Ed25519 key is 160 bytes. */
+	#if defined(SUPPORT_COMMON_CRYPTO_SIGN_ED25519) && (MP_CRYPTO_ED25519_PRIV > MP_CRYPTO_SIGN_PRIV_MAX)
+		#undef MP_CRYPTO_SIGN_PRIV_MAX
+		#define MP_CRYPTO_SIGN_PRIV_MAX MP_CRYPTO_ED25519_PRIV
+	#endif
+	/* mldsa.h is included before this header. A masked ML-DSA key is 18592 to 35488 bytes. */
+	#if defined(SUPPORT_COMMON_CRYPTO_SIGN_MLDSA) && (MP_CRYPTO_MLDSA_PRIV > MP_CRYPTO_SIGN_PRIV_MAX)
+		#undef MP_CRYPTO_SIGN_PRIV_MAX
+		#define MP_CRYPTO_SIGN_PRIV_MAX MP_CRYPTO_MLDSA_PRIV
+	#endif
 
 	typedef struct mp_crypto_sign_algo_s mp_crypto_sign_algo_t;
 
@@ -71,6 +86,8 @@
 		 * algorithm's blob; RSA's is MP_CRYPTO_RSA_FUSE_WRAPPED bytes.
 		 */
 		unsigned int (*sign_fuse)(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *msg, unsigned int len, uint8_t *sig);
+		/** Sign from priv into a refreshed priv_out, priv untouched. NULL: the dispatcher signs a copy. */
+		unsigned int (*sign_to)(const void *priv, void *priv_out, const void *msg, unsigned int len, uint8_t *sig);
 	};
 
 	/** @} */
@@ -82,8 +99,22 @@
 
 	/** FALSE when name is unknown or the seed is too short */
 	mp_ret_t mp_crypto_sign_keypair(const char *name, const void *seed, unsigned int seedlen, void *priv, void *pub);
-	/** signature bytes, or 0 */
+	/**
+	 * Signature bytes, or 0.
+	 * LMS mutates priv: it is an mp_crypto_lms_priv_t. Sign reserves leaf q
+	 * under the lock, then signs only after that key's persist callback (and
+	 * load, when set) confirms the new state; a refused persist burns q.
+	 * With MP_CRYPTO_SCA, ECDSA P-256, Ed25519 and ML-DSA write refreshed
+	 * shares back through priv; a caller that persists priv persists a copy
+	 * or uses mp_crypto_sign_to().
+	 */
 	unsigned int mp_crypto_sign(const char *name, const void *priv, const void *msg, unsigned int len, uint8_t *sig);
+	/**
+	 * Signature bytes, or 0. priv is never written; the refreshed key goes
+	 * to priv_out (privSize bytes, no overlap with priv or sig). LMS is
+	 * refused.
+	 */
+	unsigned int mp_crypto_sign_to(const char *name, const void *priv, void *priv_out, const void *msg, unsigned int len, uint8_t *sig);
 	/**
 	 * Signature bytes from a fuse slot, or 0. wrapped is the algorithm's blob.
 	 * An algorithm with no fuse path prints once and returns 0.

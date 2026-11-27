@@ -50,29 +50,37 @@ when the series declares the algorithm's accelerator.
 @{
 */
 
-#define _MP_CRYPTO_SIGN_ENTRY(id, name, label, priv, pub, sig) \
-	{ name, label, priv, pub, sig, mp_crypto_##id##_keypair, mp_crypto_##id##_sign, mp_crypto_##id##_verify, mp_crypto_##id##_sign_fuse }
+#define _MP_CRYPTO_SIGN_ENTRY(id, name, label, priv, pub, sig, sign_to) \
+	{ name, label, priv, pub, sig, mp_crypto_##id##_keypair, mp_crypto_##id##_sign, mp_crypto_##id##_verify, mp_crypto_##id##_sign_fuse, sign_to }
+
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_LMS
+/* The table types the key as const. LMS reserves the next leaf in it.
+ * priv must be an mp_crypto_lms_priv_t whose persist is already set. */
+static unsigned int _mp_crypto_sign_lms(const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
+	return(mp_crypto_lms_sign((mp_crypto_lms_priv_t *)priv, msg, len, sig));
+}
+#endif
 
 static const mp_crypto_sign_algo_t _mp_crypto_sign_algos[] = {
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_ED25519
-	_MP_CRYPTO_SIGN_ENTRY(ed25519, "ED25519", "Ed25519", MP_CRYPTO_ED25519_PRIV, MP_CRYPTO_ED25519_PUB, MP_CRYPTO_ED25519_SIG),
+	_MP_CRYPTO_SIGN_ENTRY(ed25519, "ED25519", "Ed25519", MP_CRYPTO_ED25519_PRIV, MP_CRYPTO_ED25519_PUB, MP_CRYPTO_ED25519_SIG, mp_crypto_ed25519_sign_to),
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P256
-	_MP_CRYPTO_SIGN_ENTRY(ecdsa_p256, "ECDSA_P256", "ECDSA P-256", MP_CRYPTO_ECDSA_P256_PRIV, MP_CRYPTO_ECDSA_P256_PUB, MP_CRYPTO_ECDSA_P256_SIG),
+	_MP_CRYPTO_SIGN_ENTRY(ecdsa_p256, "ECDSA_P256", "ECDSA P-256", MP_CRYPTO_ECDSA_P256_PRIV, MP_CRYPTO_ECDSA_P256_PUB, MP_CRYPTO_ECDSA_P256_SIG, mp_crypto_ecdsa_p256_sign_to),
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_RSA
-	_MP_CRYPTO_SIGN_ENTRY(rsa, "RSA", "RSA", MP_CRYPTO_RSA_PRIV, MP_CRYPTO_RSA_PUB, MP_CRYPTO_RSA_SIG),
+	_MP_CRYPTO_SIGN_ENTRY(rsa, "RSA", "RSA", MP_CRYPTO_RSA_PRIV, MP_CRYPTO_RSA_PUB, MP_CRYPTO_RSA_SIG, NULL),
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_LMS
-	_MP_CRYPTO_SIGN_ENTRY(lms, "LMS", "LMS (RFC 8554)", MP_CRYPTO_LMS_PRIV, MP_CRYPTO_LMS_PUB, MP_CRYPTO_LMS_SIG),
+	{ "LMS", "LMS (RFC 8554)", sizeof(mp_crypto_lms_priv_t), MP_CRYPTO_LMS_PUB, MP_CRYPTO_LMS_SIG, mp_crypto_lms_keypair, _mp_crypto_sign_lms, mp_crypto_lms_verify, mp_crypto_lms_sign_fuse, NULL },
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_SLH
-	_MP_CRYPTO_SIGN_ENTRY(slh, "SLH", "SLH-DSA (FIPS 205)", MP_CRYPTO_SLH_SK_SIZE, MP_CRYPTO_SLH_PK_SIZE, MP_CRYPTO_SLH_SIG_SIZE),
+	_MP_CRYPTO_SIGN_ENTRY(slh, "SLH", "SLH-DSA (FIPS 205)", MP_CRYPTO_SLH_SK_SIZE, MP_CRYPTO_SLH_PK_SIZE, MP_CRYPTO_SLH_SIG_SIZE, NULL),
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_MLDSA
-	_MP_CRYPTO_SIGN_ENTRY(mldsa, "MLDSA", "ML-DSA (FIPS 204)", MP_CRYPTO_MLDSA_SK_SIZE, MP_CRYPTO_MLDSA_PK_SIZE, MP_CRYPTO_MLDSA_SIG_SIZE),
+	_MP_CRYPTO_SIGN_ENTRY(mldsa, "MLDSA", "ML-DSA (FIPS 204)", MP_CRYPTO_MLDSA_PRIV, MP_CRYPTO_MLDSA_PK_SIZE, MP_CRYPTO_MLDSA_SIG_SIZE, mp_crypto_mldsa_sign_to),
 #endif
-	{ NULL, NULL, 0, 0, 0, NULL, NULL, NULL, NULL },
+	{ NULL, NULL, 0, 0, 0, NULL, NULL, NULL, NULL, NULL },
 };
 
 #define _MP_CRYPTO_SIGN_COUNT ((int)(sizeof(_mp_crypto_sign_algos) / sizeof(_mp_crypto_sign_algos[0])) - 1)
@@ -151,7 +159,10 @@ mp_ret_t mp_crypto_sign_keypair(const char *name, const void *seed, unsigned int
  *
  * @param[in] name Module name or label, any case
  * @param[out] sig At least the algorithm's sigSize
- * @return Bytes written, 0 when name is unknown or the key cannot sign
+ * @return Bytes written, 0 when name is unknown or the key cannot sign.
+ * LMS writes q through priv. That key's persist callback must already be set.
+ * With MP_CRYPTO_SCA, ECDSA P-256, Ed25519 and ML-DSA write refreshed shares
+ * back through priv; mp_crypto_sign_to() leaves it untouched.
  */
 unsigned int mp_crypto_sign(const char *name, const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
 	const mp_crypto_sign_algo_t *algo = mp_crypto_sign_find(name);
@@ -159,6 +170,37 @@ unsigned int mp_crypto_sign(const char *name, const void *priv, const void *msg,
 	if(!algo)
 		return(0);
 	return(algo->sign(priv, msg, len, sig));
+}
+
+/**
+ * @brief Sign from one key slot into another
+ *
+ * priv is never written. The refreshed key goes to priv_out, so a key kept
+ * in two persistent slots switches only after a successful call. An
+ * algorithm with no masked key signs a copy made in priv_out. LMS is
+ * refused: its state must advance in the key it signs with.
+ *
+ * @param[in] name Module name or label, any case
+ * @param[in] priv The algorithm's privSize bytes
+ * @param[out] priv_out privSize bytes, not overlapping priv or sig
+ * @param[out] sig At least the algorithm's sigSize
+ * @return Bytes written, 0 when name is unknown, LMS, the buffers overlap or the key cannot sign
+ */
+unsigned int mp_crypto_sign_to(const char *name, const void *priv, void *priv_out, const void *msg, unsigned int len, uint8_t *sig) {
+	const mp_crypto_sign_algo_t *algo = mp_crypto_sign_find(name);
+	const uint8_t *a = priv;
+	uint8_t *b = priv_out;
+
+	if(!algo || !a || !b || !sig || _mp_crypto_sign_same(algo->name, "LMS"))
+		return(0);
+	if(a < b + algo->privSize && b < a + algo->privSize)
+		return(0);
+	if(sig < b + algo->privSize && b < sig + algo->sigSize)
+		return(0);
+	if(algo->sign_to)
+		return(algo->sign_to(priv, priv_out, msg, len, sig));
+	memcpy(b, a, algo->privSize);
+	return(algo->sign(b, msg, len, sig));
 }
 
 /**

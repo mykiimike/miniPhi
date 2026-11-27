@@ -26,6 +26,7 @@
 #include <string.h>
 #define SUPPORT_COMMON_CRYPTO_HASH_SHAKE
 #define SUPPORT_COMMON_CRYPTO_LOCK
+#define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_KEM_MLKEM
 #define MP_CRYPTO_MLKEM_LEVEL 768
 #define SUPPORT_COMMON_CRYPTO_SELFTEST
@@ -33,6 +34,7 @@
 #include <mp.h>
 #include <crypto/shake.h>
 #include <crypto/lock.h>
+#include <crypto/ct.h>
 #include <crypto/mlkem.h>
 #include <crypto/selftest.h>
 
@@ -46,6 +48,7 @@ void test_printk(const char *fmt, ...) {
 
 #include "../../hash/shake/shake.c"
 #include "../../lock/lock.c"
+#include "../../ct/ct.c"
 #include "../../kem/mlkem/mlkem.c"
 #include "../kem/mlkem.c"
 int main(void) {
