@@ -22,6 +22,10 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_LMS
 
+#ifdef MP_CRYPTO_SCA
+#include <crypto/mask.h>
+#endif
+
 /**
 @defgroup mpCommonLms LMS
 
@@ -34,12 +38,23 @@ secrets x[i] and the randomizer C are derived from them by SHA-256, so the
 whole Merkle tree is rebuilt on demand. The public key is the root and the
 signature is q, the LM-OTS signature and the authentication path.
 
-Constant time with respect to the secret: the seed only ever enters a
-SHA-256 input. The Winternitz chain lengths come from the message hash and
-the public randomizer C, both of which travel in the signature, so the
-number of hash rounds is public. No branch or memory access reads the
-secret. Signing is stateful: the caller must persist and advance q, and
-must never reuse a leaf. The page only verifies.
+Each leaf q is used at most once. Sign reserves that leaf under the crypto
+lock, releases the lock, and calls persist before it writes a signature.
+persist stores the new q in non-volatile storage and does not run under
+the lock. load, when set, must read that q back first. NULL or FALSE wipes
+the signature and leaves q advanced, so a write that landed cannot be
+reused. A power loss after persist returns and before the signature is
+published wastes that leaf. q >= 2^h stays exhausted.
+
+The seed and the LM-OTS private elements only enter SHA-256. Chain lengths
+come from the message hash and C, which travel in the signature. q is
+published in the signature. The page only verifies: it has no store for q.
+
+With MP_CRYPTO_SCA, I and the seed are Boolean shares for that operation
+and the hashes that derive x[i] and C run on the masked SHA-256.
+MP_CRYPTO_SCA_HASHSIG keeps the Winternitz steps below the revealed
+position on that hash. Otherwise the chain and the Merkle tree stay on
+plain SHA-256.
 
 @{
 */
@@ -67,8 +82,193 @@ static void _u16(uint8_t *o, uint16_t v) {
 	o[1] = (uint8_t)v;
 }
 
-/* x[i] for leaf q, chain i, from the seed (RFC 8554 Appendix A style) */
+#ifdef MP_CRYPTO_SCA
+/* Held under the crypto lock, like the other static buffers. The key
+ * itself stays I || seed || q. */
+static mp_crypto_mask_rng_t _sca_rng;
+static uint8_t _sca_I[2][16];
+static uint8_t _sca_seed[2][32];
+static unsigned int _sca;
+
+static void _sca_share(uint8_t *a, uint8_t *b, const uint8_t *sec, unsigned int n) {
+	unsigned int i;
+
+	mp_crypto_mask_fill(&_sca_rng, b, n);
+	for(i = 0; i < n; i++) {
+		uint32_t m = b[i];
+
+		a[i] = (uint8_t)mp_ct_barrier((uint32_t)sec[i] ^ m);
+		b[i] = (uint8_t)mp_ct_barrier(m);
+	}
+}
+
+static void _sca_refresh(uint8_t *a, uint8_t *b, unsigned int n) {
+	unsigned int off;
+
+	for(off = 0; off < n; off += 4) {
+		uint32_t w[2];
+
+		memcpy(&w[0], a + off, 4);
+		memcpy(&w[1], b + off, 4);
+		mp_crypto_mask_refresh(&_sca_rng, w);
+		MP_CRYPTO_MASK_PROBE(w[0]);
+		memcpy(a + off, &w[0], 4);
+		memcpy(b + off, &w[1], 4);
+	}
+}
+
+static void _sca_probe(const uint8_t *p, unsigned int n) {
+	unsigned int off;
+
+	for(off = 0; off + 4 <= n; off += 4) {
+		uint32_t w;
+
+		memcpy(&w, p + off, 4);
+		MP_CRYPTO_MASK_PROBE(w);
+		(void)w;
+	}
+}
+
+static void _sca_end(void) {
+	_sca = 0;
+	mp_crypto_wipe(_sca_I, sizeof(_sca_I));
+	mp_crypto_wipe(_sca_seed, sizeof(_sca_seed));
+	mp_crypto_mask_stop(&_sca_rng);
+}
+
+static mp_ret_t _sca_begin(const uint8_t I[16], const uint8_t seed[32]) {
+	if(mp_crypto_mask_start(&_sca_rng) != TRUE)
+		return(FALSE);
+	_sca_share(_sca_I[0], _sca_I[1], I, 16);
+	_sca_share(_sca_seed[0], _sca_seed[1], seed, 32);
+	_sca = 1;
+	return(TRUE);
+}
+
+static void _sca_recombine(uint8_t *dst, const uint8_t *a, const uint8_t *b, unsigned int n) {
+	unsigned int i;
+
+	_sca_probe(a, n);
+	for(i = 0; i < n; i++)
+		dst[i] = (uint8_t)(a[i] ^ b[i]);
+}
+
+/* I || pre || SEED, as two shares. prelen is at most 8. */
+static void _sca_seed_hash_shares(uint8_t out0[32], uint8_t out1[32], const uint8_t *pre, unsigned int prelen) {
+	uint8_t m0[16 + 8 + 32], m1[16 + 8 + 32];
+	mp_crypto_mask_sha256_t ctx;
+	unsigned int i, n;
+
+	if(!_sca) {
+		mp_crypto_wipe(out0, 32);
+		mp_crypto_wipe(out1, 32);
+		return;
+	}
+	_sca_refresh(_sca_I[0], _sca_I[1], 16);
+	_sca_refresh(_sca_seed[0], _sca_seed[1], 32);
+	memcpy(m0, _sca_I[0], 16);
+	memcpy(m1, _sca_I[1], 16);
+	mp_crypto_mask_fill(&_sca_rng, m1 + 16, prelen);
+	for(i = 0; i < prelen; i++)
+		m0[16 + i] = (uint8_t)mp_ct_barrier((uint32_t)pre[i] ^ m1[16 + i]);
+	memcpy(m0 + 16 + prelen, _sca_seed[0], 32);
+	memcpy(m1 + 16 + prelen, _sca_seed[1], 32);
+	n = 16 + prelen + 32;
+	mp_crypto_mask_sha256_init(&ctx);
+	mp_crypto_mask_sha256_update(&ctx, &_sca_rng, m0, m1, n);
+	mp_crypto_mask_sha256_final(&ctx, &_sca_rng, out0, out1);
+	_sca_probe(out0, 32);
+	mp_crypto_wipe(m0, sizeof(m0));
+	mp_crypto_wipe(m1, sizeof(m1));
+	mp_crypto_wipe(&ctx, sizeof(ctx));
+}
+
+/* Recombines. The caller marks the bytes public when they are published. */
+static void _sca_seed_hash(uint8_t out[32], const uint8_t *pre, unsigned int prelen) {
+	uint8_t a[32], b[32];
+
+	_sca_seed_hash_shares(a, b, pre, prelen);
+	_sca_recombine(out, a, b, 32);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(b, sizeof(b));
+}
+
+#if MP_CRYPTO_SCA_HASHSIG
+/* count steps of H(I || q || i || j || tmp) on shares. count is public.
+ * I, q, i and j are public. tmp starts as the shared x[i]. */
+static void _chain_m(uint8_t out0[32], uint8_t out1[32], const uint8_t *in0, const uint8_t *in1,
+		unsigned int start, unsigned int count, const uint8_t I[16], uint32_t q, unsigned int i) {
+	uint8_t c0[32], c1[32], n0[32], n1[32];
+	uint8_t pre[23], p0[23], p1[23];
+	uint8_t m0[55], m1[55];
+	mp_crypto_mask_sha256_t ctx;
+	unsigned int k, t;
+
+	memcpy(c0, in0, 32);
+	memcpy(c1, in1, 32);
+	memcpy(pre, I, 16);
+	_u32(pre + 16, q);
+	_u16(pre + 20, (uint16_t)i);
+	for(k = 0; k < count; k++) {
+		pre[22] = (uint8_t)(start + k);
+		mp_crypto_mask_fill(&_sca_rng, p1, 23);
+		for(t = 0; t < 23; t++)
+			p0[t] = (uint8_t)mp_ct_barrier((uint32_t)pre[t] ^ p1[t]);
+		_sca_refresh(c0, c1, 32);
+		memcpy(m0, p0, 23);
+		memcpy(m1, p1, 23);
+		memcpy(m0 + 23, c0, 32);
+		memcpy(m1 + 23, c1, 32);
+		mp_crypto_mask_sha256_init(&ctx);
+		mp_crypto_mask_sha256_update(&ctx, &_sca_rng, m0, m1, 55);
+		mp_crypto_mask_sha256_final(&ctx, &_sca_rng, n0, n1);
+		_sca_probe(n0, 32);
+		memcpy(c0, n0, 32);
+		memcpy(c1, n1, 32);
+		mp_crypto_wipe(&ctx, sizeof(ctx));
+	}
+	memcpy(out0, c0, 32);
+	memcpy(out1, c1, 32);
+	mp_crypto_wipe(c0, sizeof(c0));
+	mp_crypto_wipe(c1, sizeof(c1));
+	mp_crypto_wipe(n0, sizeof(n0));
+	mp_crypto_wipe(n1, sizeof(n1));
+	mp_crypto_wipe(pre, sizeof(pre));
+	mp_crypto_wipe(p0, sizeof(p0));
+	mp_crypto_wipe(p1, sizeof(p1));
+	mp_crypto_wipe(m0, sizeof(m0));
+	mp_crypto_wipe(m1, sizeof(m1));
+}
+#endif
+#endif
+
+#if defined(MP_CRYPTO_SCA) && MP_CRYPTO_SCA_HASHSIG
+/* x[i] stays shared. The caller chains it before recombining. */
+static void _lmots_x_shares(uint8_t out0[32], uint8_t out1[32], uint32_t q, unsigned int i) {
+	uint8_t pre[7];
+
+	_u32(pre, q);
+	_u16(pre + 4, (uint16_t)i);
+	pre[6] = 0xff;
+	_sca_seed_hash_shares(out0, out1, pre, 7);
+	mp_crypto_wipe(pre, sizeof(pre));
+}
+#endif
+
+/* x[i] for leaf q, chain i, from the seed (RFC 8554 Appendix A style).
+ * With MP_CRYPTO_SCA_HASHSIG the chain uses _lmots_x_shares instead. */
+#if !defined(MP_CRYPTO_SCA) || !MP_CRYPTO_SCA_HASHSIG
 static void _lmots_x(uint8_t out[MP_CRYPTO_LMS_N], const uint8_t I[16], uint32_t q, unsigned int i, const uint8_t seed[32]) {
+#ifdef MP_CRYPTO_SCA
+	uint8_t pre[7];
+
+	(void)I;
+	(void)seed;
+	_u32(pre, q);
+	_u16(pre + 4, (uint16_t)i);
+	pre[6] = 0xff;
+	_sca_seed_hash(out, pre, 7);
+#else
 	uint8_t q4[4], i2[2], one[1];
 	mp_crypto_sha256_t ctx;
 
@@ -82,10 +282,22 @@ static void _lmots_x(uint8_t out[MP_CRYPTO_LMS_N], const uint8_t I[16], uint32_t
 	mp_crypto_sha256_update(&ctx, one, 1);
 	mp_crypto_sha256_update(&ctx, seed, 32);
 	mp_crypto_sha256_final(&ctx, out);
+	mp_crypto_wipe(&ctx, sizeof(ctx));
+#endif
 }
+#endif
 
 /* the randomizer C for leaf q from the seed; varies with q */
 static void _lmots_c(uint8_t out[MP_CRYPTO_LMS_N], const uint8_t I[16], uint32_t q, const uint8_t seed[32]) {
+#ifdef MP_CRYPTO_SCA
+	uint8_t pre[6];
+
+	(void)I;
+	(void)seed;
+	_u32(pre, q);
+	_u16(pre + 4, 0xfffe);
+	_sca_seed_hash(out, pre, 6);
+#else
 	uint8_t q4[4], tag[2];
 	mp_crypto_sha256_t ctx;
 
@@ -97,6 +309,10 @@ static void _lmots_c(uint8_t out[MP_CRYPTO_LMS_N], const uint8_t I[16], uint32_t
 	mp_crypto_sha256_update(&ctx, tag, 2);
 	mp_crypto_sha256_update(&ctx, seed, 32);
 	mp_crypto_sha256_final(&ctx, out);
+	mp_crypto_wipe(&ctx, sizeof(ctx));
+#endif
+	/* C is the randomizer field of the signature. */
+	mp_ct_public_mem(out, MP_CRYPTO_LMS_N);
 }
 
 /* out = chain(in, start, count): count rounds of the Winternitz hash */
@@ -117,8 +333,10 @@ static void _chain(uint8_t out[MP_CRYPTO_LMS_N], const uint8_t in[MP_CRYPTO_LMS_
 		mp_crypto_sha256_update(&ctx, j1, 1);
 		mp_crypto_sha256_update(&ctx, _ch, MP_CRYPTO_LMS_N);
 		mp_crypto_sha256_final(&ctx, _ch);
+		mp_crypto_wipe(&ctx, sizeof(ctx));
 	}
 	memcpy(out, _ch, MP_CRYPTO_LMS_N);
+	mp_crypto_wipe(_ch, sizeof(_ch));
 }
 
 /* Q = H(I || u32str(q) || u16str(D_MESG) || C || message); _Q holds Q||Cksm */
@@ -136,6 +354,7 @@ static void _msg_hash(const uint8_t I[16], uint32_t q, const uint8_t C[MP_CRYPTO
 	if(len)
 		mp_crypto_sha256_update(&ctx, msg, len);
 	mp_crypto_sha256_final(&ctx, _Q);
+	mp_crypto_wipe(&ctx, sizeof(ctx));
 }
 
 /* checksum: sum of (255 - byte) over Q, big-endian into _Q[32..33] */
@@ -199,19 +418,34 @@ static void _lmots_pub(uint8_t K[MP_CRYPTO_LMS_N], const uint8_t I[16], uint32_t
 	unsigned int i;
 
 	for(i = 0; i < MP_CRYPTO_LMS_P; i++) {
+#if defined(MP_CRYPTO_SCA) && MP_CRYPTO_SCA_HASHSIG
+		uint8_t x0[32], x1[32], y0[32], y1[32];
+
+		(void)seed;
+		_lmots_x_shares(x0, x1, q, i);
+		/* 255 steps: the chain end is not a signature byte. It is opened
+		 * here so D_PBLC and the Merkle tree stay on plain SHA-256. */
+		_chain_m(y0, y1, x0, x1, 0, 0xff, I, q, i);
+		_sca_recombine(_y + i * MP_CRYPTO_LMS_N, y0, y1, 32);
+		mp_crypto_wipe(x0, sizeof(x0));
+		mp_crypto_wipe(x1, sizeof(x1));
+		mp_crypto_wipe(y0, sizeof(y0));
+		mp_crypto_wipe(y1, sizeof(y1));
+#else
 		_lmots_x(x, I, q, i, seed);
 		_chain(_y + i * MP_CRYPTO_LMS_N, x, 0, 0xff, I, q, i);
+#endif
+		mp_crypto_wipe(x, sizeof(x));
 	}
 	_pblc(K, I, q);
-	memset(x, 0, sizeof(x));
 }
 
 static void _wipe(void) {
-	memset(_ch, 0, sizeof(_ch));
-	memset(_y, 0, sizeof(_y));
-	memset(_Q, 0, sizeof(_Q));
-	memset(_cur, 0, sizeof(_cur));
-	memset(_nxt, 0, sizeof(_nxt));
+	mp_crypto_wipe(_ch, sizeof(_ch));
+	mp_crypto_wipe(_y, sizeof(_y));
+	mp_crypto_wipe(_Q, sizeof(_Q));
+	mp_crypto_wipe(_cur, sizeof(_cur));
+	mp_crypto_wipe(_nxt, sizeof(_nxt));
 }
 
 static mp_ret_t _lms_keypair_locked(const void *seed, unsigned int seedlen, void *priv, void *pub) {
@@ -223,9 +457,16 @@ static mp_ret_t _lms_keypair_locked(const void *seed, unsigned int seedlen, void
 
 	if(!seed || !priv || !pub || seedlen < 32)
 		return(FALSE);
+#ifdef MP_CRYPTO_SCA
+	if(_sca_begin((const uint8_t *)seed, (const uint8_t *)seed) != TRUE)
+		return(FALSE);
+#endif
 	memcpy(sk->seed, seed, 32);
 	memcpy(sk->I, seed, 16);
 	sk->q = 0;
+	sk->persist = NULL;
+	sk->load = NULL;
+	sk->user = NULL;
 	for(q = 0; q < MP_CRYPTO_LMS_LEAVES; q++) {
 		_lmots_pub(K, sk->I, q, sk->seed);
 		_leaf(_cur[q], sk->I, (uint32_t)MP_CRYPTO_LMS_LEAVES + q, K);
@@ -244,9 +485,14 @@ static mp_ret_t _lms_keypair_locked(const void *seed, unsigned int seedlen, void
 	_u32(pk, MP_CRYPTO_LMS_TYPE);
 	_u32(pk + 4, MP_CRYPTO_LMS_OTS_TYPE);
 	memcpy(pk + 8, sk->I, 16);
+	mp_ct_public_mem(pk + 8, 16);
 	memcpy(pk + 24, _cur[0], MP_CRYPTO_LMS_M);
+	mp_ct_public_mem(pk + 24, MP_CRYPTO_LMS_M);
 	_wipe();
-	memset(K, 0, sizeof(K));
+	mp_crypto_wipe(K, sizeof(K));
+#ifdef MP_CRYPTO_SCA
+	_sca_end();
+#endif
 	return(TRUE);
 }
 
@@ -261,17 +507,26 @@ mp_ret_t mp_crypto_lms_keypair(const void *seed, unsigned int seedlen, void *pri
 	return(ret);
 }
 
-static unsigned int _lms_sign_locked(const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
-	const mp_crypto_lms_priv_t *sk = priv;
-	uint8_t *s = sig;
+static unsigned int _lms_sign_fail(uint8_t *sig) {
+	if(sig)
+		mp_crypto_wipe(sig, MP_CRYPTO_LMS_SIG);
+	return(0);
+}
+
+/* q is the reserved leaf. sk is the snapshot taken with the reservation.
+ * The in-memory counter already sits at q+1 and is not touched here. */
+static unsigned int _lms_sign_leaf(const mp_crypto_lms_priv_t *sk, uint32_t q, const void *msg, unsigned int len, uint8_t *sig) {
+	uint8_t *s;
 	uint8_t C[MP_CRYPTO_LMS_N], x[MP_CRYPTO_LMS_N], K[MP_CRYPTO_LMS_N];
-	uint32_t q, node, base;
+	uint32_t node, base;
 	unsigned int i, p, cnt, k;
 	uint32_t r;
 
-	if(!priv || !sig || (!msg && len) || sk->q >= MP_CRYPTO_LMS_LEAVES)
-		return(0);
-	q = sk->q;
+#ifdef MP_CRYPTO_SCA
+	if(_sca_begin(sk->I, sk->seed) != TRUE)
+		return(_lms_sign_fail(sig));
+#endif
+	s = sig;
 	_u32(s, q);
 	_u32(s + 4, MP_CRYPTO_LMS_OTS_TYPE);
 	_lmots_c(C, sk->I, q, sk->seed);
@@ -279,8 +534,25 @@ static unsigned int _lms_sign_locked(const void *priv, const void *msg, unsigned
 	_msg_hash(sk->I, q, C, msg, len);
 	_cksm();
 	for(i = 0; i < MP_CRYPTO_LMS_P; i++) {
+		uint8_t *slot = s + 8 + MP_CRYPTO_LMS_N + i * MP_CRYPTO_LMS_N;
+
+#if defined(MP_CRYPTO_SCA) && MP_CRYPTO_SCA_HASHSIG
+		uint8_t x0[32], x1[32], y0[32], y1[32];
+
+		_lmots_x_shares(x0, x1, q, i);
+		_chain_m(y0, y1, x0, x1, 0, _Q[i], sk->I, q, i);
+		_sca_recombine(slot, y0, y1, 32);
+		mp_crypto_wipe(x0, sizeof(x0));
+		mp_crypto_wipe(x1, sizeof(x1));
+		mp_crypto_wipe(y0, sizeof(y0));
+		mp_crypto_wipe(y1, sizeof(y1));
+#else
 		_lmots_x(x, sk->I, q, i, sk->seed);
-		_chain(s + 8 + MP_CRYPTO_LMS_N + i * MP_CRYPTO_LMS_N, x, 0, _Q[i], sk->I, q, i);
+		_chain(slot, x, 0, _Q[i], sk->I, q, i);
+#endif
+		mp_crypto_wipe(x, sizeof(x));
+		/* Revealed chain value, a signature field. */
+		mp_ct_public_mem(slot, MP_CRYPTO_LMS_N);
 	}
 	/* authentication path: rebuild each level, take the sibling of the path */
 	for(i = 0; i < MP_CRYPTO_LMS_LEAVES; i++) {
@@ -294,6 +566,8 @@ static unsigned int _lms_sign_locked(const void *priv, const void *msg, unsigned
 		k = (unsigned int)(node - base) ^ 1u;
 		memcpy(s + 8 + MP_CRYPTO_LMS_N + MP_CRYPTO_LMS_P * MP_CRYPTO_LMS_N + 4 + p * MP_CRYPTO_LMS_M,
 			_cur[k], MP_CRYPTO_LMS_M);
+		mp_ct_public_mem(s + 8 + MP_CRYPTO_LMS_N + MP_CRYPTO_LMS_P * MP_CRYPTO_LMS_N + 4 + p * MP_CRYPTO_LMS_M,
+			MP_CRYPTO_LMS_M);
 		for(k = 0; k < cnt / 2; k++) {
 			r = base / 2 + k;
 			_intr(_nxt[k], sk->I, r, _cur[2 * k], _cur[2 * k + 1]);
@@ -304,24 +578,85 @@ static unsigned int _lms_sign_locked(const void *priv, const void *msg, unsigned
 		node /= 2;
 	}
 	_u32(s + 8 + MP_CRYPTO_LMS_N + MP_CRYPTO_LMS_P * MP_CRYPTO_LMS_N, MP_CRYPTO_LMS_TYPE);
-	/* stateful: the caller advances sk->q after using the returned signature */
 	_wipe();
-	memset(C, 0, sizeof(C));
-	memset(x, 0, sizeof(x));
-	memset(K, 0, sizeof(K));
+	mp_crypto_wipe(C, sizeof(C));
+	mp_crypto_wipe(x, sizeof(x));
+	mp_crypto_wipe(K, sizeof(K));
+#ifdef MP_CRYPTO_SCA
+	_sca_end();
+#endif
 	return(MP_CRYPTO_LMS_SIG);
 }
 
 
 
-unsigned int mp_crypto_lms_sign(const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
+unsigned int mp_crypto_lms_sign(mp_crypto_lms_priv_t *priv, const void *msg, unsigned int len, uint8_t *sig) {
 	mp_crypto_lock_t key;
-	unsigned int ret;
+	mp_crypto_lms_priv_t snap;
+	uint32_t q;
+	unsigned int ret = 0;
+	int ready;
+
+	if(!priv || !sig || (!msg && len))
+		return(_lms_sign_fail(sig));
+	key = mp_crypto_lock();
+	/* Exhausted keys stay exhausted. persist is not called. */
+	if(priv->q >= MP_CRYPTO_LMS_LEAVES) {
+		mp_crypto_unlock(key);
+		return(_lms_sign_fail(sig));
+	}
+#ifdef MP_CRYPTO_SCA
+	{
+		uint8_t probe[32];
+		mp_ret_t ent;
+
+		/* Before the reservation. A failure here must not burn a leaf. */
+		ent = mp_crypto_mask_entropy(probe, sizeof(probe));
+		mp_crypto_wipe(probe, sizeof(probe));
+		if(ent != TRUE) {
+			mp_crypto_unlock(key);
+			return(_lms_sign_fail(sig));
+		}
+	}
+#endif
+	q = priv->q;
+	priv->q = q + 1;
+	snap = *priv;
+	mp_crypto_unlock(key);
+	/* Outside the lock: a flash write must not hold the kernel ceiling.
+	 * q stays advanced if persist is missing or fails. Restoring it can
+	 * reuse the leaf when the write landed and the return did not. */
+	ready = snap.persist && snap.persist(&snap, snap.user) == TRUE;
+	if(ready && snap.load) {
+		mp_crypto_lms_priv_t stored;
+
+		memset(&stored, 0, sizeof(stored));
+		if(snap.load(&stored, snap.user) != TRUE || stored.q < q + 1)
+			ready = 0;
+		mp_crypto_wipe(&stored, sizeof(stored));
+	}
+	if(ready) {
+		key = mp_crypto_lock();
+		ret = _lms_sign_leaf(&snap, q, msg, len, sig);
+		mp_crypto_unlock(key);
+	}
+	mp_crypto_wipe(&snap, sizeof(snap));
+	if(!ret)
+		return(_lms_sign_fail(sig));
+	return(ret);
+}
+
+uint32_t mp_crypto_lms_remaining(const mp_crypto_lms_priv_t *priv) {
+	mp_crypto_lock_t key;
+	uint32_t left;
 
 	key = mp_crypto_lock();
-	ret = _lms_sign_locked(priv, msg, len, sig);
+	if(!priv || priv->q >= MP_CRYPTO_LMS_LEAVES)
+		left = 0;
+	else
+		left = (uint32_t)MP_CRYPTO_LMS_LEAVES - priv->q;
 	mp_crypto_unlock(key);
-	return(ret);
+	return(left);
 }
 
 static mp_bool_t _lms_verify_locked(const void *pub, const void *msg, unsigned int len, const void *sig, unsigned int siglen) {

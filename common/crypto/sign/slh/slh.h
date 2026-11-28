@@ -71,14 +71,34 @@
 	#define MP_CRYPTO_SLH_ADRS_WOTS_PRF    5
 	#define MP_CRYPTO_SLH_ADRS_FORS_PRF    6
 
+	/* Secret WOTS+ and FORS chain hashes. 0 leaves them on plain SHA-256.
+	 * 1 matters only together with MP_CRYPTO_SCA. A build that does not
+	 * define it, including LMS without this module, stays at 0. */
+	#ifndef MP_CRYPTO_SCA_HASHSIG
+		#define MP_CRYPTO_SCA_HASHSIG 0
+	#endif
+
 	/**
 	 * Build a key pair from `seedlen` bytes of entropy (needs 48: SK.seed,
 	 * SK.prf, PK.seed). Returns FALSE if the seed is too short. Finalises
-	 * priv (64 bytes) and pub (32 bytes).
+	 * priv (64 bytes) and pub (32 bytes). With MP_CRYPTO_SCA the root is
+	 * derived through masked PRF. MP_CRYPTO_SCA_HASHSIG also runs the WOTS+
+	 * chains and the hashes above them on masked SHA-256 and opens the root,
+	 * which is the public key. The call returns FALSE without
+	 * writing priv or pub when the mask generator has no entropy.
 	 */
 	mp_ret_t mp_crypto_slh_keypair(const void *seed, unsigned int seedlen, void *priv, void *pub);
 
-	/** Deterministic signature (OpTRand = 0). Writes MP_CRYPTO_SLH_SIG_SIZE bytes; returns the size. */
+	/**
+	 * Writes MP_CRYPTO_SLH_SIG_SIZE bytes and returns the size.
+	 * Hedged by default: opt_rand is mp_crypto_rng_bytes, and PK.seed when that
+	 * draw fails. MP_CRYPTO_SLH_DETERMINISTIC forces opt_rand = PK.seed (FIPS 205).
+	 * With MP_CRYPTO_SCA, PRF and PRF_msg run on masked SHA-256.
+	 * MP_CRYPTO_SCA_HASHSIG keeps WOTS+ steps below the revealed position,
+	 * and FORS secret leaves, on that hash until the bytes are written into
+	 * the signature. Returns 0 and
+	 * leaves sig untouched when the mask generator has no entropy.
+	 */
 	unsigned int mp_crypto_slh_sign(const void *priv, const void *msg, unsigned int len, uint8_t *sig);
 	/**
 	 * Role MP_CRYPTO_FUSE_SLH. wrapped is the blob the series arch defines.

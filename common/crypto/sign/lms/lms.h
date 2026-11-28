@@ -48,7 +48,9 @@
 
 	/* u32str(type=5) || u32str(otstype=4) || I(16) || T[1](32) */
 	#define MP_CRYPTO_LMS_PUB 56
-	/* I(16) || seed(32) || q(4) */
+	/* Persistent secret: I(16) || seed(32) || q(4).
+	 * mp_crypto_lms_priv_t is larger. Allocate the struct.
+	 * persist stores these 52 bytes, not the function pointers. */
 	#define MP_CRYPTO_LMS_PRIV 52
 	/* q(4) || lmots_sig(1124) || type(4) || path(5*32) */
 	#define MP_CRYPTO_LMS_SIG 1292
@@ -56,19 +58,72 @@
 	#define MP_CRYPTO_LMS_TYPE 5
 	#define MP_CRYPTO_LMS_OTS_TYPE 4
 
-	/** the leaf counter lives in the private key; the caller persists it */
+	/* Secret LM-OTS chain hashes. 0 leaves them on plain SHA-256.
+	 * 1 matters only together with MP_CRYPTO_SCA. A build that does not
+	 * define it stays at 0. */
+	#ifndef MP_CRYPTO_SCA_HASHSIG
+		#define MP_CRYPTO_SCA_HASHSIG 0
+	#endif
+
+	/**
+	 * Stateful private key (RFC 8554 §5.4.1, NIST SP 800-208 §8.1).
+	 * q is the next unused leaf. A leaf is used at most once, ever.
+	 * sign reserves it under the crypto lock: the in-memory q becomes q+1
+	 * and that leaf is never handed out again in this boot. The lock is
+	 * then released. persist is called with a snapshot of I, the seed and
+	 * that reserved q (not a pointer to the caller's key; do not retain
+	 * it). persist must make a q of at least that value durable, must not
+	 * move a stored q backwards, and must return TRUE only after the write
+	 * has landed. The function pointers are not key material.
+	 * load, when not NULL, runs next, still outside the lock. It copies
+	 * the durable key into the struct it is given. sign writes a signature
+	 * only when that q is >= the reserved value. NULL load skips the
+	 * read-back, so a persist that returns TRUE without storing can reuse
+	 * a leaf after reboot.
+	 * NULL persist, FALSE from either callback, or a short read-back fails
+	 * the signature, wipes the signature buffer, and leaves the reserved
+	 * leaf burned. Rolling q back can reuse it if the write landed. A
+	 * power loss after persist returns and before the signature is
+	 * published wastes that leaf. q >= 2^h stays exhausted.
+	 * persist and load do not run under mp_crypto_lock(), so a flash write
+	 * does not hold the kernel ceiling. They must not call sign on this key.
+	 */
 	typedef struct mp_crypto_lms_priv_s mp_crypto_lms_priv_t;
 	struct mp_crypto_lms_priv_s {
 		uint8_t I[16];
 		uint8_t seed[32];
-		/** next leaf to sign with; the caller MUST advance it after a signature */
+		/** next unused leaf; sign reserves q+1 before persist, and does not move it backwards */
 		uint32_t q;
+		/** durable write of the reserved key; NULL rejects every signature */
+		mp_ret_t (*persist)(const mp_crypto_lms_priv_t *priv, void *user);
+		/** optional read-back; NULL trusts persist. Fills *stored from durable storage. */
+		mp_ret_t (*load)(mp_crypto_lms_priv_t *stored, void *user);
+		void *user;
 	};
 
-	/** FALSE when the seed is too short */
+	/**
+	 * FALSE when the seed is shorter than 32 bytes. Sets q to 0 and clears
+	 * persist, load and user. With MP_CRYPTO_SCA, also FALSE when the mask
+	 * generator has no entropy: priv and pub are then left untouched.
+	 * MP_CRYPTO_SCA_HASHSIG runs each LM-OTS chain on masked SHA-256 and
+	 * opens the chain end before the public-key hash.
+	 */
 	mp_ret_t mp_crypto_lms_keypair(const void *seed, unsigned int seedlen, void *priv, void *pub);
-	/** signature bytes (MP_CRYPTO_LMS_SIG), or 0 when q is exhausted or the key is bad */
-	unsigned int mp_crypto_lms_sign(const void *priv, const void *msg, unsigned int len, uint8_t *sig);
+	/**
+	 * MP_CRYPTO_LMS_SIG, or 0. priv is mutable. 0 when the key is exhausted,
+	 * persist is NULL, persist or load returns FALSE, or the read-back q is
+	 * below the reserved value. With MP_CRYPTO_SCA, also 0 when the mask
+	 * generator has no entropy: that happens before q advances and before
+	 * persist. MP_CRYPTO_SCA_HASHSIG keeps each LM-OTS chain masked until
+	 * the signature element, and the full chains of the other leaves masked
+	 * until their public chain end. If entropy is gone only after the leaf
+	 * was reserved, the signature still fails and that leaf stays burned.
+	 * On 0, sig is wiped
+	 * and q is not moved backwards.
+	 */
+	unsigned int mp_crypto_lms_sign(mp_crypto_lms_priv_t *priv, const void *msg, unsigned int len, uint8_t *sig);
+	/** unused leaves, or 0 when priv is NULL or q >= 2^h */
+	uint32_t mp_crypto_lms_remaining(const mp_crypto_lms_priv_t *priv);
 	/**
 	 * Role MP_CRYPTO_FUSE_LMS. wrapped is the blob the series arch defines.
 	 * Returns the signature size, or 0 when this series has no LMS accelerator.
@@ -77,7 +132,7 @@
 	#ifdef MP_ARCH_LMS
 		unsigned int mp_arch_lms_sign_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *msg, unsigned int len, uint8_t *sig);
 	#endif
-	/** YES when the signature checks */
+	/** YES when the signature checks. NO when q >= 2^h, a typecode is wrong, or the length is not MP_CRYPTO_LMS_SIG. */
 	mp_bool_t mp_crypto_lms_verify(const void *pub, const void *msg, unsigned int len, const void *sig, unsigned int siglen);
 
 	/** @} */

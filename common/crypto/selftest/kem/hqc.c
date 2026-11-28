@@ -64,6 +64,7 @@ static mp_bool_t _sha(const void *data, unsigned int len, const uint8_t expect[3
 
 mp_bool_t mp_crypto_selftest_hqc(void) {
 	static uint8_t priv[MP_CRYPTO_HQC_PRIV];
+	static uint8_t priv2[MP_CRYPTO_HQC_PRIV];
 	static uint8_t pub[MP_CRYPTO_HQC_PUB];
 	static uint8_t ct[MP_CRYPTO_HQC_CT];
 	uint8_t seed[96], coins[32], ss[64], back[64];
@@ -74,28 +75,33 @@ mp_bool_t mp_crypto_selftest_hqc(void) {
 		seed[i] = (uint8_t)i;
 	for(i = 0; i < 32; i++)
 		coins[i] = (uint8_t)(96 + i);
-	if(mp_crypto_hqc_keypair(seed, 96, priv, pub) != TRUE)
+	if(mp_crypto_hqc_keypair(seed, 96, priv, MP_CRYPTO_HQC_PRIV, pub, MP_CRYPTO_HQC_PUB) != TRUE)
 		goto done;
 	if(_sha(pub, MP_CRYPTO_HQC_PUB, _pk) != YES)
 		goto done;
-	if(mp_crypto_hqc_encaps(pub, coins, 32, ss, ct) != MP_CRYPTO_HQC_CT)
+	if(mp_crypto_hqc_encaps(pub, MP_CRYPTO_HQC_PUB, coins, 32, ss, MP_CRYPTO_HQC_SS, ct, MP_CRYPTO_HQC_CT) != MP_CRYPTO_HQC_CT)
 		goto done;
 	if(_sha(ct, MP_CRYPTO_HQC_CT, _ct) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(ss, _ss, 64) != YES)
 		goto done;
-	if(mp_crypto_hqc_decaps(priv, ct, MP_CRYPTO_HQC_CT, back) != YES)
+	if(mp_crypto_hqc_decaps(priv, MP_CRYPTO_HQC_PRIV, ct, MP_CRYPTO_HQC_CT, back, MP_CRYPTO_HQC_SS) != YES)
+		goto done;
+	if(mp_crypto_selftest_equal(back, ss, 64) != YES)
+		goto done;
+	if(mp_crypto_hqc_decaps_to(priv, MP_CRYPTO_HQC_PRIV, priv2, MP_CRYPTO_HQC_PRIV, ct, MP_CRYPTO_HQC_CT, back, MP_CRYPTO_HQC_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, ss, 64) != YES)
 		goto done;
 	ct[40] ^= 1;
-	if(mp_crypto_hqc_decaps(priv, ct, MP_CRYPTO_HQC_CT, back) != YES)
+	if(mp_crypto_hqc_decaps(priv, MP_CRYPTO_HQC_PRIV, ct, MP_CRYPTO_HQC_CT, back, MP_CRYPTO_HQC_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, ss, 64) == YES)
 		goto done;
 	ok = YES;
 done:
 	memset(priv, 0, sizeof(priv));
+	memset(priv2, 0, sizeof(priv2));
 	memset(pub, 0, sizeof(pub));
 	memset(ct, 0, sizeof(ct));
 	memset(seed, 0, sizeof(seed));

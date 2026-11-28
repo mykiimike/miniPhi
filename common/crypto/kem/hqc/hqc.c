@@ -22,6 +22,39 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_KEM_HQC
 
+#include <crypto/ct.h>
+#ifdef SUPPORT_COMMON_CRYPTO_RNG
+#include <crypto/rng.h>
+#else
+#include <stdio.h>
+/* This translation unit has no RNG module. Firmware builds define
+ * SUPPORT_COMMON_CRYPTO_RNG and call that module instead. */
+#ifdef MP_HOST_TEST
+static int _hqc_rng_fail;
+#endif
+mp_ret_t mp_crypto_rng_bytes(void *out, unsigned int size) {
+	FILE *f;
+	size_t n;
+
+#ifdef MP_HOST_TEST
+	if(_hqc_rng_fail || !out || !size)
+		return(FALSE);
+#else
+	if(!out || !size)
+		return(FALSE);
+#endif
+	f = fopen("/dev/urandom", "rb");
+	if(!f)
+		return(FALSE);
+	n = fread(out, 1, size, f);
+	fclose(f);
+	return(n == size ? TRUE : FALSE);
+}
+#endif
+#ifdef MP_CRYPTO_SCA
+#include <crypto/mask.h>
+#endif
+
 /**
 @defgroup mpCommonHqc HQC-128
 
@@ -73,20 +106,29 @@ static mp_crypto_shake256_t _xof;
 static uint8_t _exp[255];
 static uint8_t _exp_ready;
 
+#ifdef MP_CRYPTO_SCA
+static mp_ret_t _hqc_keypair_sca(const void *seed, unsigned int seedlen, void *priv, void *pub);
+#if MP_CRYPTO_SCA_ENCAPS
+static unsigned int _hqc_encaps_sca(const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct);
+static unsigned int _hqc_encaps_rng_sca(const void *pub, uint8_t *ss, uint8_t *ct);
+#endif
+static mp_bool_t _hqc_decaps_sca(void *priv, void *priv_out, const void *ct, unsigned int ctlen, uint8_t *ss);
+#endif
+
 static void _wipe(void) {
-	memset(_v0, 0, sizeof(_v0));
-	memset(_v1, 0, sizeof(_v1));
-	memset(_v2, 0, sizeof(_v2));
-	memset(_v3, 0, sizeof(_v3));
-	memset(_v4, 0, sizeof(_v4));
-	memset(_v5, 0, sizeof(_v5));
-	memset(_v6, 0, sizeof(_v6));
-	memset(_ext, 0, sizeof(_ext));
-	memset(_sup, 0, sizeof(_sup));
-	memset(_sup2, 0, sizeof(_sup2));
-	memset(_bytes, 0, sizeof(_bytes));
-	memset(_bytes2, 0, sizeof(_bytes2));
-	memset(&_xof, 0, sizeof(_xof));
+	mp_crypto_wipe(_v0, sizeof(_v0));
+	mp_crypto_wipe(_v1, sizeof(_v1));
+	mp_crypto_wipe(_v2, sizeof(_v2));
+	mp_crypto_wipe(_v3, sizeof(_v3));
+	mp_crypto_wipe(_v4, sizeof(_v4));
+	mp_crypto_wipe(_v5, sizeof(_v5));
+	mp_crypto_wipe(_v6, sizeof(_v6));
+	mp_crypto_wipe(_ext, sizeof(_ext));
+	mp_crypto_wipe(_sup, sizeof(_sup));
+	mp_crypto_wipe(_sup2, sizeof(_sup2));
+	mp_crypto_wipe(_bytes, sizeof(_bytes));
+	mp_crypto_wipe(_bytes2, sizeof(_bytes2));
+	mp_crypto_wipe(&_xof, sizeof(_xof));
 }
 
 static uint8_t _gf_mul(uint8_t a, uint8_t b) {
@@ -165,7 +207,7 @@ static void _rs_syndrome(uint8_t S[30], const uint8_t *c) {
 	int i, j;
 
 	for(i = 0; i < 30; i++) {
-		uint8_t x = _exp[(i + 1) % 255];
+		uint8_t x = _exp[i + 1];
 		uint8_t y = 0;
 
 		for(j = _N1 - 1; j >= 0; j--)
@@ -222,6 +264,9 @@ static void _rs_elp(uint8_t sigma[16], const uint8_t S[30]) {
 	}
 	for(i = 0; i < 16; i++)
 		sigma[i] = (uint8_t)sig[i];
+	mp_crypto_wipe(sig, sizeof(sig));
+	mp_crypto_wipe(X, sizeof(X));
+	mp_crypto_wipe(copy, sizeof(copy));
 	(void)deg;
 }
 
@@ -238,21 +283,28 @@ static void _rs_decode(uint8_t msg[_MSG], uint8_t *cdw) {
 			w[i + k] ^= _gf_mul(sigma[i], S[k]);
 	}
 	for(j = 0; j < _N1; j++) {
-		uint8_t x = _exp[(255 - j) % 255];
-		uint8_t y = _gf_eval(sigma, _DELTA, x);
-		uint8_t num = _gf_eval(w, 29, x);
-		uint8_t den = 0, xp = 1, e, m;
+		unsigned ei = 255u - (unsigned)j;
+		uint8_t x, y, num, den = 0, xp = 1, err, m;
 		int t;
 
+		/* (255 - j) mod 255. j is the public position 0..45; j == 0 wraps. */
+		if(ei == 255u)
+			ei = 0;
+		x = _exp[ei];
+		y = _gf_eval(sigma, _DELTA, x);
+		num = _gf_eval(w, 29, x);
 		for(t = 0; t < _DELTA; t++) {
 			if((t + 1) & 1)
 				den ^= _gf_mul(sigma[t + 1], xp);
 			xp = _gf_mul(xp, x);
 		}
-		e = _gf_mul(num, _gf_inv(den));
+		err = _gf_mul(num, _gf_inv(den));
 		m = (uint8_t)(((y | (uint8_t)-y) >> 7) ^ 1u);
-		cdw[j] ^= (uint8_t)(e & (uint8_t)-m);
+		cdw[j] ^= (uint8_t)(err & (uint8_t)-m);
 	}
+	mp_crypto_wipe(S, sizeof(S));
+	mp_crypto_wipe(sigma, sizeof(sigma));
+	mp_crypto_wipe(w, sizeof(w));
 	memcpy(msg, cdw + _N1 - _MSG, _MSG);
 }
 
@@ -339,6 +391,8 @@ static void _rm_decode(uint8_t *msg, const uint64_t *cdw) {
 		_hadamard(expanded, transform);
 		transform[0] = (uint16_t)(transform[0] - 64u * 3u);
 		msg[i] = _peaks(transform);
+		mp_crypto_wipe(expanded, sizeof(expanded));
+		mp_crypto_wipe(transform, sizeof(transform));
 	}
 }
 
@@ -376,7 +430,7 @@ static void _squeeze(uint8_t *out, unsigned len) {
 	if(rem) {
 		mp_crypto_shake256_squeeze(&_xof, tmp, 8);
 		memcpy(out + whole, tmp, rem);
-		memset(tmp, 0, sizeof(tmp));
+		mp_crypto_wipe(tmp, sizeof(tmp));
 	}
 }
 
@@ -388,7 +442,7 @@ static void _ds(uint8_t *out, unsigned outlen, const uint8_t *in, unsigned inlen
 	mp_crypto_shake256_absorb(&c, &dom, 1);
 	mp_crypto_shake256_finalize(&c);
 	mp_crypto_shake256_squeeze(&c, out, outlen);
-	memset(&c, 0, sizeof(c));
+	mp_crypto_wipe(&c, sizeof(c));
 }
 
 static void _load(uint64_t *o, const uint8_t *in, unsigned nbytes) {
@@ -448,17 +502,12 @@ static const uint32_t _mu[75] = {
 	244073, 244087, 244101,
 };
 
-/** A shift count the compiler must not range-check. A known 0..63 becomes a branch. */
-static uint32_t _opaque(uint32_t x) {
-	__asm__ volatile("" : "+r"(x));
-	return(x);
-}
 
 static uint32_t _reduce(uint32_t a, unsigned i) {
 	uint32_t m = _mu[i];
 	uint32_t n = _N - (uint32_t)i;
-	uint32_t q = (uint32_t)(((uint64_t)a * m) >> 32);
-	uint32_t r = a - q * n;
+	uint32_t q = (uint32_t)(mp_ct_mul(a, m) >> 32);
+	uint32_t r = a - (uint32_t)mp_ct_mul(q, n);
 	uint32_t mask;
 
 	r -= n;
@@ -506,7 +555,7 @@ static void _fixed(uint32_t *support, uint64_t *v, unsigned weight) {
 		v[i] = val;
 	}
 	v[_NW - 1] &= _RED;
-	memset(rnd, 0, sizeof(rnd));
+	mp_crypto_wipe(rnd, sizeof(rnd));
 }
 
 static void _random(uint64_t *v) {
@@ -514,7 +563,7 @@ static void _random(uint64_t *v) {
 
 	_squeeze(rnd, _UBYTES);
 	_load(v, rnd, _UBYTES);
-	memset(rnd, 0, sizeof(rnd));
+	mp_crypto_wipe(rnd, sizeof(rnd));
 }
 
 static uint64_t _pick(const uint64_t *a, uint32_t idx) {
@@ -535,7 +584,7 @@ static uint64_t _pick(const uint64_t *a, uint32_t idx) {
 static void _shr64(uint32_t *lo, uint32_t *hi, uint32_t s) {
 	uint32_t l, nz, cross, ge, lo_s, hi_s;
 
-	s = _opaque(s);
+	s = mp_ct_barrier(s);
 	l = s & 31u;
 	nz = (l | (0u - l)) >> 31;
 	cross = (*hi << ((0u - l) & 31u)) & (0u - nz);
@@ -550,7 +599,7 @@ static void _shr64(uint32_t *lo, uint32_t *hi, uint32_t s) {
 static void _shl64(uint32_t *lo, uint32_t *hi, uint32_t s) {
 	uint32_t l, nz, cross, ge, hi_s, kill;
 
-	s = _opaque(s);
+	s = mp_ct_barrier(s);
 	l = s & 31u;
 	nz = (l | (0u - l)) >> 31;
 	cross = (*lo >> ((0u - l) & 31u)) & (0u - nz);
@@ -650,12 +699,15 @@ static uint8_t _neq(const uint8_t *a, const uint8_t *b, unsigned n) {
 
 static void _cmov(uint8_t *dst, const uint8_t *src, unsigned n, uint8_t bit) {
 	unsigned i;
-	uint8_t m = (uint8_t)-(uint8_t)_opaque(bit);
+	uint8_t m = (uint8_t)mp_ct_mask(bit);
 
 	for(i = 0; i < n; i++)
 		dst[i] ^= (uint8_t)(m & (dst[i] ^ src[i]));
 }
 
+#ifdef MP_CRYPTO_SCA
+__attribute__((unused))
+#endif
 static mp_ret_t _hqc_keypair_locked(const void *seed, unsigned int seedlen, void *priv, void *pub) {
 	const uint8_t *in = seed;
 	uint8_t *pk = pub;
@@ -685,19 +737,30 @@ static mp_ret_t _hqc_keypair_locked(const void *seed, unsigned int seedlen, void
  * @param[in] seed 40 bytes of secret seed, 16 of sigma, 40 of public seed
  * @param[in] seedlen Length of seed
  * @param[out] priv MP_CRYPTO_HQC_PRIV bytes
+ * @param[in] privsize Bytes available at priv, at least MP_CRYPTO_HQC_PRIV
  * @param[out] pub MP_CRYPTO_HQC_PUB bytes
+ * @param[in] pubsize Bytes available at pub, at least MP_CRYPTO_HQC_PUB
  * @return FALSE when the seed is shorter than 96 bytes
  */
-mp_ret_t mp_crypto_hqc_keypair(const void *seed, unsigned int seedlen, void *priv, void *pub) {
+mp_ret_t mp_crypto_hqc_keypair(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize) {
 	mp_crypto_lock_t key;
 	mp_ret_t ret;
 
+	if(privsize < MP_CRYPTO_HQC_PRIV || pubsize < MP_CRYPTO_HQC_PUB)
+		return(FALSE);
 	key = mp_crypto_lock();
+#ifdef MP_CRYPTO_SCA
+	ret = _hqc_keypair_sca(seed, seedlen, priv, pub);
+#else
 	ret = _hqc_keypair_locked(seed, seedlen, priv, pub);
+#endif
 	mp_crypto_unlock(key);
 	return(ret);
 }
 
+#if defined(MP_CRYPTO_SCA) && MP_CRYPTO_SCA_ENCAPS
+__attribute__((unused))
+#endif
 static unsigned int _hqc_encaps_locked(const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct) {
 	const uint8_t *in = coins;
 	uint8_t theta[64];
@@ -713,7 +776,7 @@ static unsigned int _hqc_encaps_locked(const void *pub, const void *coins, unsig
 	memcpy(_bytes, in, _MSG);
 	memcpy(_bytes + _MSG, ct, _UV);
 	_ds(ss, 64, _bytes, _MSG + _UV, _DOM_K);
-	memset(theta, 0, sizeof(theta));
+	mp_crypto_wipe(theta, sizeof(theta));
 	_wipe();
 	return(MP_CRYPTO_HQC_CT);
 }
@@ -723,23 +786,67 @@ static unsigned int _hqc_encaps_locked(const void *pub, const void *coins, unsig
 /**
  * @brief Encapsulate under an HQC-128 public key
  * @param[in] pub MP_CRYPTO_HQC_PUB bytes
+ * @param[in] publen Length of pub, exactly MP_CRYPTO_HQC_PUB
  * @param[in] coins 16-byte message then 16-byte salt
  * @param[in] coinslen Length of coins
  * @param[out] ss 64-byte shared secret
+ * @param[in] sssize Bytes available at ss, at least MP_CRYPTO_HQC_SS
  * @param[out] ct Ciphertext
+ * @param[in] ctsize Bytes available at ct, at least MP_CRYPTO_HQC_CT
  * @return The ciphertext length, or 0
  */
-unsigned int mp_crypto_hqc_encaps(const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct) {
+unsigned int mp_crypto_hqc_encaps(const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize) {
 	mp_crypto_lock_t key;
 	unsigned int ret;
 
+	if(publen != MP_CRYPTO_HQC_PUB || sssize < MP_CRYPTO_HQC_SS || ctsize < MP_CRYPTO_HQC_CT)
+		return(0);
 	key = mp_crypto_lock();
+#if defined(MP_CRYPTO_SCA) && MP_CRYPTO_SCA_ENCAPS
+	ret = _hqc_encaps_sca(pub, coins, coinslen, ss, ct);
+#else
 	ret = _hqc_encaps_locked(pub, coins, coinslen, ss, ct);
+#endif
 	mp_crypto_unlock(key);
 	return(ret);
 }
 
-static mp_bool_t _hqc_decaps_locked(const void *priv, const void *ct, unsigned int ctlen, uint8_t *ss) {
+/**
+ * @brief Encapsulate, drawing the coins
+ * @param[in] pub MP_CRYPTO_HQC_PUB bytes
+ * @param[in] publen Length of pub, exactly MP_CRYPTO_HQC_PUB
+ * @param[out] ss 64-byte shared secret
+ * @param[in] sssize Bytes available at ss, at least MP_CRYPTO_HQC_SS
+ * @param[out] ct Ciphertext
+ * @param[in] ctsize Bytes available at ct, at least MP_CRYPTO_HQC_CT
+ * @return The ciphertext length, or 0 when a length is wrong or a draw fails
+ */
+unsigned int mp_crypto_hqc_encaps_rng(const void *pub, unsigned int publen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize) {
+	mp_crypto_lock_t key;
+	unsigned int ret;
+
+	if(!pub || !ss || !ct || publen != MP_CRYPTO_HQC_PUB || sssize < MP_CRYPTO_HQC_SS || ctsize < MP_CRYPTO_HQC_CT)
+		return(0);
+	key = mp_crypto_lock();
+#if defined(MP_CRYPTO_SCA) && MP_CRYPTO_SCA_ENCAPS
+	ret = _hqc_encaps_rng_sca(pub, ss, ct);
+#else
+	{
+		uint8_t coins[MP_CRYPTO_HQC_COINS];
+
+		if(mp_crypto_rng_bytes(coins, sizeof(coins)) != TRUE)
+			ret = 0;
+		else
+			ret = _hqc_encaps_locked(pub, coins, sizeof(coins), ss, ct);
+		mp_crypto_wipe(coins, sizeof(coins));
+	}
+#endif
+	mp_crypto_unlock(key);
+	return(ret);
+}
+
+__attribute__((unused))
+static mp_bool_t _hqc_decaps_locked(const void *priv, void *priv_out, const void *ct, unsigned int ctlen, uint8_t *ss) {
 	const uint8_t *sk = priv;
 	const uint8_t *pk = sk + _SEED + _MSG;
 	uint8_t m[_MSG], sigma[_MSG], salt[16], theta[64];
@@ -760,29 +867,65 @@ static mp_bool_t _hqc_decaps_locked(const void *priv, const void *ct, unsigned i
 	memcpy(_bytes, m, _MSG);
 	memcpy(_bytes + _MSG, ct, _UV);
 	_ds(ss, 64, _bytes, _MSG + _UV, _DOM_K);
-	memset(m, 0, sizeof(m));
-	memset(sigma, 0, sizeof(sigma));
-	memset(theta, 0, sizeof(theta));
+	mp_crypto_wipe(m, sizeof(m));
+	mp_crypto_wipe(sigma, sizeof(sigma));
+	mp_crypto_wipe(theta, sizeof(theta));
 	_wipe();
+	if(priv_out && priv_out != priv)
+		memcpy(priv_out, priv, MP_CRYPTO_HQC_PRIV);
 	return(YES);
 }
 
-
-
 /**
  * @brief Decapsulate an HQC-128 ciphertext
- * @param[in] priv MP_CRYPTO_HQC_PRIV bytes
+ * @param[in,out] priv MP_CRYPTO_HQC_PRIV bytes. With MP_CRYPTO_SCA, refreshed shares are copied back in one pass at the end.
+ * @param[in] privlen Length of priv, exactly MP_CRYPTO_HQC_PRIV
  * @param[in] ct Ciphertext
  * @param[in] ctlen Length of ct
  * @param[out] ss 64-byte shared secret
+ * @param[in] sssize Bytes available at ss, at least MP_CRYPTO_HQC_SS
  * @return YES when ctlen matches
  */
-mp_bool_t mp_crypto_hqc_decaps(const void *priv, const void *ct, unsigned int ctlen, uint8_t *ss) {
+mp_bool_t mp_crypto_hqc_decaps(void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize) {
 	mp_crypto_lock_t key;
 	mp_bool_t ret;
 
+	if(privlen != MP_CRYPTO_HQC_PRIV || sssize < MP_CRYPTO_HQC_SS)
+		return(NO);
 	key = mp_crypto_lock();
-	ret = _hqc_decaps_locked(priv, ct, ctlen, ss);
+#ifdef MP_CRYPTO_SCA
+	ret = _hqc_decaps_sca(priv, 0, ct, ctlen, ss);
+#else
+	ret = _hqc_decaps_locked(priv, 0, ct, ctlen, ss);
+#endif
+	mp_crypto_unlock(key);
+	return(ret);
+}
+
+/**
+ * @brief Decapsulate and write the refreshed private key to another buffer
+ * @param[in] priv MP_CRYPTO_HQC_PRIV bytes, not modified
+ * @param[in] privlen Length of priv, exactly MP_CRYPTO_HQC_PRIV
+ * @param[out] priv_out Refreshed key. Without MP_CRYPTO_SCA, a copy of priv
+ * @param[in] privoutsize Bytes available at priv_out, at least MP_CRYPTO_HQC_PRIV
+ * @param[in] ct Ciphertext
+ * @param[in] ctlen Length of ct
+ * @param[out] ss 64-byte shared secret
+ * @param[in] sssize Bytes available at ss, at least MP_CRYPTO_HQC_SS
+ * @return YES when ctlen matches
+ */
+mp_bool_t mp_crypto_hqc_decaps_to(void *priv, unsigned int privlen, void *priv_out, unsigned int privoutsize, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize) {
+	mp_crypto_lock_t key;
+	mp_bool_t ret;
+
+	if(!priv_out || privlen != MP_CRYPTO_HQC_PRIV || privoutsize < MP_CRYPTO_HQC_PRIV || sssize < MP_CRYPTO_HQC_SS)
+		return(NO);
+	key = mp_crypto_lock();
+#ifdef MP_CRYPTO_SCA
+	ret = _hqc_decaps_sca(priv, priv_out, ct, ctlen, ss);
+#else
+	ret = _hqc_decaps_locked(priv, priv_out, ct, ctlen, ss);
+#endif
 	mp_crypto_unlock(key);
 	return(ret);
 }
@@ -827,18 +970,25 @@ static mp_bool_t _hqc_decaps_fuse_locked(const mp_crypto_fuse_t *fuse, const voi
  * @param[in] ct Ciphertext
  * @param[in] ctlen Length of ct
  * @param[out] ss 64-byte shared secret
+ * @param[in] sssize Bytes available at ss, at least MP_CRYPTO_HQC_SS
  * @return NO when this series has no HQC accelerator
  */
-mp_bool_t mp_crypto_hqc_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss) {
+mp_bool_t mp_crypto_hqc_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize) {
 	mp_crypto_lock_t key;
 	mp_bool_t ret;
 
+	if(sssize < MP_CRYPTO_HQC_SS)
+		return(NO);
 	key = mp_crypto_lock();
 	ret = _hqc_decaps_fuse_locked(fuse, wrapped, wrappedlen, ct, ctlen, ss);
 	mp_crypto_unlock(key);
 	return(ret);
 }
 
+
+#ifdef MP_CRYPTO_SCA
+#include "hqc_mask.c"
+#endif
 
 /**@}*/
 

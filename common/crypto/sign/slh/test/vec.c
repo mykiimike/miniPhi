@@ -27,6 +27,8 @@
 #include <string.h>
 
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA256
+#define SUPPORT_COMMON_CRYPTO_CT
+#define MP_CRYPTO_SLH_DETERMINISTIC
 #define SUPPORT_COMMON_CRYPTO_SIGN_SLH
 #include <mp.h>
 #include <crypto/sha256.h>
@@ -42,6 +44,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#include <crypto/ct.h>
+#include "../../../ct/ct.c"
 #include "../../../hash/sha256/sha256.c"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -85,6 +89,28 @@ int main(void) {
 	if(mp_crypto_slh_verify(pk, msg, slh_vec[0].n[3], slh_at(0, 4), n) == YES)
 		return(host_fail("slh pk"));
 	host_invalid_n += 3;
+#ifdef MP_CRYPTO_SCA
+	{
+		uint8_t priv2[MP_CRYPTO_SLH_SK_SIZE];
+		uint8_t pub2[MP_CRYPTO_SLH_PK_SIZE];
+		uint8_t held[MP_CRYPTO_SLH_SIG_SIZE];
+
+		memset(priv2, 0x5a, sizeof(priv2));
+		memset(pub2, 0x5a, sizeof(pub2));
+		memset(sig, 0xa5, sizeof(sig));
+		memcpy(held, sig, sizeof(sig));
+		test_mask_entropy_fail = 1;
+		if(mp_crypto_slh_keypair(slh_at(0, 0), 48, priv2, pub2) != FALSE)
+			return(host_fail("slh entropy keypair"));
+		if(priv2[0] != 0x5a || pub2[0] != 0x5a)
+			return(host_fail("slh entropy keypair wrote"));
+		if(mp_crypto_slh_sign(priv, msg, slh_vec[0].n[3], sig) != 0)
+			return(host_fail("slh entropy"));
+		if(memcmp(sig, held, sizeof(sig)) != 0)
+			return(host_fail("slh entropy wrote"));
+		test_mask_entropy_fail = 0;
+	}
+#endif
 	host_report("slh");
 	return(0);
 }
