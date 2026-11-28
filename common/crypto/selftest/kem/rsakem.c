@@ -26,9 +26,11 @@
 #include <string.h>
 
 /* RFC 5990. A 3072-bit key from OpenSSL, exponent 65537. z is n/3, the
- * ciphertext is z^e mod n, and the secret is SHAKE256 of the modulus-sized
- * encoding of z. The private key begins with n || e, which is the public key.
- * This check encapsulates and decapsulates that stored key. */
+ * ciphertext is z^e mod n. The default secret is SHAKE256 of the modulus-sized
+ * encoding of z. MP_CRYPTO_RSAKEM_KDF2 replaces that with SHA-256(z || 00 00 00 01),
+ * produced by python3 hashlib.sha256 of those bytes. The private key begins
+ * with n || e, which is the public key. This check encapsulates and
+ * decapsulates that stored key. */
 
 static const uint8_t _priv[1732] = {
 	0xee, 0x01, 0x47, 0xd0, 0x17, 0x39, 0x85, 0xbd, 0xe3, 0x01, 0x9c, 0x4b,
@@ -245,29 +247,38 @@ static const uint8_t _c[384] = {
 	0x7e, 0x7d, 0xd0, 0xe0, 0xa4, 0xc7, 0x7e, 0x02, 0x56, 0xdd, 0x3f, 0xd2,
 	0xe5, 0x19, 0x42, 0x67, 0x46, 0x52, 0x2c, 0xe7, 0xd2, 0x19, 0xe7, 0xbd,
 };
+#if MP_CRYPTO_RSAKEM_KDF2
+/* SHA-256(_z || 00 00 00 01). python3 hashlib.sha256, counter big-endian from 1. */
+static const uint8_t _ss[32] = {
+	0x9c, 0x78, 0xb2, 0x05, 0xc7, 0xc9, 0x9d, 0x12, 0x57, 0x37, 0x62, 0x8a,
+	0xe6, 0xb0, 0x79, 0x36, 0x04, 0xeb, 0xea, 0x57, 0x0d, 0x06, 0x07, 0x06,
+	0xc7, 0x0d, 0x7b, 0x67, 0x67, 0x1b, 0x03, 0x90,
+};
+#else
 static const uint8_t _ss[32] = {
 	0xe9, 0xf5, 0x5b, 0xe8, 0x94, 0xdf, 0x19, 0x5a, 0x29, 0xcb, 0xb0, 0xa6,
 	0x1b, 0xf7, 0x70, 0x8b, 0x3a, 0xa1, 0x3f, 0x34, 0x40, 0xe6, 0xca, 0x9f,
 	0x84, 0x60, 0x9d, 0x1a, 0xfe, 0x9d, 0xfe, 0x84,
 };
+#endif
 
 mp_bool_t mp_crypto_selftest_rsakem(void) {
 	uint8_t ct[MP_CRYPTO_RSA_MODULUS];
 	uint8_t ss[32], back[32];
 	mp_bool_t ok = NO;
 
-	if(mp_crypto_rsakem_encaps(_priv, _z, MP_CRYPTO_RSA_MODULUS, ss, ct) != MP_CRYPTO_RSA_MODULUS)
+	if(mp_crypto_rsakem_encaps(_priv, MP_CRYPTO_RSAKEM_PUB, _z, MP_CRYPTO_RSA_MODULUS, ss, MP_CRYPTO_RSAKEM_SS, ct, MP_CRYPTO_RSAKEM_CT) != MP_CRYPTO_RSA_MODULUS)
 		goto done;
 	if(mp_crypto_selftest_equal(ct, _c, MP_CRYPTO_RSA_MODULUS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(ss, _ss, 32) != YES)
 		goto done;
-	if(mp_crypto_rsakem_decaps(_priv, _c, MP_CRYPTO_RSA_MODULUS, back) != YES)
+	if(mp_crypto_rsakem_decaps((void *)_priv, MP_CRYPTO_RSAKEM_PRIV, _c, MP_CRYPTO_RSA_MODULUS, back, MP_CRYPTO_RSAKEM_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, _ss, 32) != YES)
 		goto done;
 	ct[0] ^= 1;
-	if(mp_crypto_rsakem_decaps(_priv, ct, MP_CRYPTO_RSA_MODULUS, back) != YES)
+	if(mp_crypto_rsakem_decaps((void *)_priv, MP_CRYPTO_RSAKEM_PRIV, ct, MP_CRYPTO_RSA_MODULUS, back, MP_CRYPTO_RSAKEM_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, _ss, 32) == YES)
 		goto done;

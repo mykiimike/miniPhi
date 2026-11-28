@@ -37,6 +37,14 @@
 	 * @{
 	 */
 
+	#ifndef MP_CRYPTO_RSAKEM_KDF2
+		/* 0: shared secret is 32 bytes of SHAKE-256(z).
+		 * 1: ISO/IEC 18033-2 and RFC 5990 KDF2 with SHA-256,
+		 * Hash(Z || I2OSP(i, 4)) for i starting at 1. The secret is one hash
+		 * long, so that is SHA-256(Z || 00 00 00 01). */
+		#define MP_CRYPTO_RSAKEM_KDF2 0
+	#endif
+
 	#define MP_CRYPTO_RSAKEM_PUB MP_CRYPTO_RSA_PUB
 	#define MP_CRYPTO_RSAKEM_PRIV MP_CRYPTO_RSA_PRIV
 	#define MP_CRYPTO_RSAKEM_CT MP_CRYPTO_RSA_MODULUS
@@ -47,23 +55,37 @@
 
 	/** @} */
 
+	/*
+	 * Every buffer has a size. An input (pub, priv, ct) must be exactly
+	 * MP_CRYPTO_RSAKEM_PUB, _PRIV or _CT bytes, an output at least that many;
+	 * otherwise nothing is written and the call returns FALSE, 0 or NO.
+	 */
 	/**
 	 * The RSA key pair. seed is at least 32 bytes. Far too slow for the screen.
 	 */
-	mp_ret_t mp_crypto_rsakem_keypair(const void *seed, unsigned int seedlen, void *priv, void *pub);
+	mp_ret_t mp_crypto_rsakem_keypair(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize);
 	/**
 	 * coins is z, one modulus of big-endian bytes, in the range [1, n).
-	 * The shared secret is SHAKE-256 of those bytes, 32 long.
-	 * Returns the ciphertext length, or 0 when z is out of range.
+	 * The shared secret is 32 bytes. By default that is SHAKE-256 over those
+	 * bytes. RFC 5990 and ISO/IEC 18033-2 specify KDF2 or KDF3 with SHA-2;
+	 * MP_CRYPTO_RSAKEM_KDF2 (default 0) selects KDF2 with SHA-256,
+	 * Hash(Z || I2OSP(i, 4)) from i = 1. Returns the ciphertext length, or 0
+	 * when z is out of range.
 	 */
-	unsigned int mp_crypto_rsakem_encaps(const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct);
+	unsigned int mp_crypto_rsakem_encaps(const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/**
-	 * YES when ctlen is one modulus. A ciphertext outside [1, n) still writes
-	 * a rejection secret of 32 bytes.
+	 * YES when ctlen is one modulus. A ciphertext outside [1, n), or one whose
+	 * CRT result fails the z^e check, still writes a 32-byte rejection secret
+	 * (SHAKE-256 of the ciphertext, either KDF). The CRT exponents are always
+	 * blinded. NO when that draw fails, or when base blinding is on and its
+	 * draw fails; ss is then untouched. MP_CRYPTO_SCA always blinds the base
+	 * as well, reads priv only, and draws r and the exponent masks from one
+	 * mask generator. No entropy returns NO with ss untouched. The private
+	 * key layout does not change.
 	 */
-	mp_bool_t mp_crypto_rsakem_decaps(const void *priv, const void *ct, unsigned int ctlen, uint8_t *ss);
+	mp_bool_t mp_crypto_rsakem_decaps(void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	/** Prints once and returns NO when this series has no RSA-KEM accelerator. */
-	mp_bool_t mp_crypto_rsakem_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss);
+	mp_bool_t mp_crypto_rsakem_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	#ifdef MP_ARCH_RSAKEM
 		mp_bool_t mp_arch_rsakem_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss);
 	#endif

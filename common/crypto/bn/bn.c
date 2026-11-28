@@ -22,6 +22,24 @@
 
 #ifdef SUPPORT_COMMON_CRYPTO_BN
 
+#ifndef SUPPORT_COMMON_CRYPTO_CT
+#define SUPPORT_COMMON_CRYPTO_CT
+#define MP_BN_PROVIDE_WIPE
+#include <crypto/ct.h>
+#undef SUPPORT_COMMON_CRYPTO_CT
+#else
+#include <crypto/ct.h>
+#endif
+
+#ifdef MP_BN_PROVIDE_WIPE
+void mp_crypto_wipe(void *p, size_t size) {
+	if(!p || !size)
+		return;
+	memset(p, 0, size);
+	__asm__ volatile("" : : "r"(p) : "memory");
+}
+#endif
+
 /**
 @defgroup mpCommonBn Bignum
 
@@ -31,9 +49,11 @@
 
 Little-endian 32-bit words, at most MP_CRYPTO_BN_MAX of them. Multiplication is
 schoolbook, division is restoring, and the exponentiation is Montgomery
-(CIOS) so a 2048-bit power does not divide. The scratch below is shared.
-mp_crypto_lock() admits one caller at a time. An interrupt must not take
-that lock: it spins and it raises the task ceiling.
+(CIOS) so a 2048-bit power does not divide. mp_crypto_bn_modexp_blind is that
+exponentiation with a 64-bit multiple of (m-1) added to the exponent and every
+bit of the fixed width scanned; RSA calls it for the CRT exponents. The scratch
+below is shared. mp_crypto_lock() admits one caller at a time. An interrupt
+must not take that lock: it spins and it raises the task ceiling.
 
 @{
 */
@@ -63,18 +83,18 @@ void mp_crypto_bn_copy(uint32_t *dst, const uint32_t *src, int n) {
 }
 
 void mp_crypto_bn_clean(void) {
-	memset(_div_q, 0, sizeof(_div_q));
-	memset(_div_num, 0, sizeof(_div_num));
-	memset(_div_rem, 0, sizeof(_div_rem));
-	memset(_div_den, 0, sizeof(_div_den));
-	memset(_div_sub, 0, sizeof(_div_sub));
-	memset(_w, 0, sizeof(_w));
-	memset(_wide, 0, sizeof(_wide));
-	memset(_nm1, 0, sizeof(_nm1));
-	memset(_odd, 0, sizeof(_odd));
-	memset(_bound, 0, sizeof(_bound));
-	memset(_witness, 0, sizeof(_witness));
-	memset(_x, 0, sizeof(_x));
+	mp_crypto_wipe(_div_q, sizeof(_div_q));
+	mp_crypto_wipe(_div_num, sizeof(_div_num));
+	mp_crypto_wipe(_div_rem, sizeof(_div_rem));
+	mp_crypto_wipe(_div_den, sizeof(_div_den));
+	mp_crypto_wipe(_div_sub, sizeof(_div_sub));
+	mp_crypto_wipe(_w, sizeof(_w));
+	mp_crypto_wipe(_wide, sizeof(_wide));
+	mp_crypto_wipe(_nm1, sizeof(_nm1));
+	mp_crypto_wipe(_odd, sizeof(_odd));
+	mp_crypto_wipe(_bound, sizeof(_bound));
+	mp_crypto_wipe(_witness, sizeof(_witness));
+	mp_crypto_wipe(_x, sizeof(_x));
 }
 
 int mp_crypto_bn_cmp(const uint32_t *a, const uint32_t *b, int n) {
@@ -96,6 +116,15 @@ int mp_crypto_bn_is_zero(const uint32_t *a, int n) {
 		if(a[i])
 			return(0);
 	return(1);
+}
+
+int mp_crypto_bn_is_zero_ct(const uint32_t *a, int n) {
+	uint32_t any = 0;
+	int i;
+
+	for(i = 0; i < n; i++)
+		any |= a[i];
+	return((int)mp_ct_is_zero(any));
 }
 
 /* Carry through 16-bit halves. A uint64 add is a compare on the target compiler, and that compare branches. */
@@ -169,7 +198,7 @@ uint32_t mp_crypto_bn_shr1(uint32_t *r, const uint32_t *a, int n) {
 }
 
 void mp_crypto_bn_cmov(uint32_t *dst, const uint32_t *src, int n, uint32_t bit) {
-	uint32_t mask = 0u - (bit & 1u);
+	uint32_t mask = mp_ct_mask(bit);
 	int i;
 
 	for(i = 0; i < n; i++)
@@ -240,7 +269,7 @@ void mp_crypto_bn_mul(uint32_t *r, const uint32_t *a, const uint32_t *b, int n) 
 		uint64_t c = 0;
 
 		for(j = 0; j < n; j++)
-			_bn_acc(&r[i + j], &c, (uint64_t)a[j] * b[i]);
+			_bn_acc(&r[i + j], &c, mp_ct_mul(a[j], b[i]));
 		for(k = i + n; k < n * 2; k++) {
 			uint32_t sum;
 			uint32_t cy = _bn_addw(&sum, r[k], (uint32_t)c, 0);
@@ -251,21 +280,41 @@ void mp_crypto_bn_mul(uint32_t *r, const uint32_t *a, const uint32_t *b, int n) 
 	}
 }
 
-/* 1 when a >= b. Every word is visited; open drops further differences once one has decided. */
-static uint32_t _bn_ge(const uint32_t *a, const uint32_t *b, int n) {
-	uint32_t gt = 0;
-	uint32_t lt = 0;
+/* gt/lt are 0 or 1. Every word is visited; open drops further differences once one has decided. */
+static void _bn_scan(const uint32_t *a, const uint32_t *b, int n, uint32_t *gt, uint32_t *lt) {
+	uint32_t g = 0;
+	uint32_t l = 0;
 	int i;
 
 	for(i = n - 1; i >= 0; i--) {
-		uint32_t decided = gt | lt;
-		uint32_t open = 0u - (1u ^ decided);
-		uint32_t ag = _bn_lt(b[i], a[i]) & open;
-		uint32_t al = _bn_lt(a[i], b[i]) & open;
+		uint32_t open = 0u - (1u ^ (g | l));
 
-		gt |= ag;
-		lt |= al;
+		g |= _bn_lt(b[i], a[i]) & open;
+		l |= _bn_lt(a[i], b[i]) & open;
 	}
+	*gt = g;
+	*lt = l;
+}
+
+/* 1 when a >= b. */
+static uint32_t _bn_ge(const uint32_t *a, const uint32_t *b, int n) {
+	uint32_t gt, lt;
+
+	_bn_scan(a, b, n, &gt, &lt);
+	return(1u ^ lt);
+}
+
+int mp_crypto_bn_cmp_ct(const uint32_t *a, const uint32_t *b, int n) {
+	uint32_t gt, lt;
+
+	_bn_scan(a, b, n, &gt, &lt);
+	return((int)gt - (int)lt);
+}
+
+uint32_t mp_crypto_bn_ge_ct(const uint32_t *a, const uint32_t *b, int n) {
+	uint32_t gt, lt;
+
+	_bn_scan(a, b, n, &gt, &lt);
 	return(1u ^ lt);
 }
 
@@ -359,9 +408,10 @@ static uint32_t _bn_n0(uint32_t odd) {
 	uint32_t x = odd;
 	int i;
 
-	/* Newton: five rounds give the inverse mod 2^32, then negate it */
+	/* Newton: five rounds give the inverse mod 2^32, then negate it.
+	 * Only the low 32 bits are kept; mp_ct_mul avoids a long multiply. */
 	for(i = 0; i < 5; i++)
-		x *= 2u - odd * x;
+		x = (uint32_t)mp_ct_mul(x, 2u - (uint32_t)mp_ct_mul(odd, x));
 	return(0u - x);
 }
 
@@ -376,7 +426,7 @@ static void _bn_mont(uint32_t *r, const uint32_t *a, const uint32_t *b, const ui
 		uint32_t mprime;
 
 		for(j = 0; j < n; j++)
-			_bn_acc(&t[j], &c, (uint64_t)a[j] * b[i]);
+			_bn_acc(&t[j], &c, mp_ct_mul(a[j], b[i]));
 		{
 			uint32_t sum;
 			uint32_t cy = _bn_addw(&sum, t[n], (uint32_t)c, 0);
@@ -386,9 +436,9 @@ static void _bn_mont(uint32_t *r, const uint32_t *a, const uint32_t *b, const ui
 		}
 
 		c = 0;
-		mprime = t[0] * n0;
+		mprime = (uint32_t)mp_ct_mul(t[0], n0);
 		for(j = 0; j < n; j++)
-			_bn_acc(&t[j], &c, (uint64_t)mprime * m[j]);
+			_bn_acc(&t[j], &c, mp_ct_mul(mprime, m[j]));
 		{
 			uint32_t sum;
 			uint32_t cy = _bn_addw(&sum, t[n], (uint32_t)c, 0);
@@ -439,46 +489,124 @@ static void _bn_dbl_mod(uint32_t *a, const uint32_t *m, int n) {
 	mp_crypto_bn_copy(a, _w[6], n);
 }
 
-mp_ret_t mp_crypto_bn_modexp(uint32_t *r, const uint32_t *base, const uint32_t *exp, int en, const uint32_t *m, int n) {
+/* r = a * (lo + (hi << 32)), n + 2 words. a has n words and does not overlap r.
+ * a < 2^(32n) and a 64-bit mask, so the product fits in n + 2 words. */
+static void _bn_mul_mask(uint32_t *r, const uint32_t *a, int n, uint32_t lo, uint32_t hi) {
+	uint64_t c;
+	int i;
+
+	mp_crypto_bn_zero(r, n + 2);
+	c = 0;
+	for(i = 0; i < n; i++)
+		_bn_acc(&r[i], &c, mp_ct_mul(a[i], lo));
+	{
+		int k;
+
+		for(k = n; k < n + 2; k++) {
+			uint32_t sum;
+			uint32_t cy = _bn_addw(&sum, r[k], (uint32_t)c, 0);
+
+			r[k] = sum;
+			c = (c >> 32) + cy;
+		}
+	}
+	c = 0;
+	for(i = 0; i < n; i++)
+		_bn_acc(&r[i + 1], &c, mp_ct_mul(a[i], hi));
+	{
+		uint32_t sum;
+		uint32_t cy = _bn_addw(&sum, r[n + 1], (uint32_t)c, 0);
+
+		r[n + 1] = sum;
+		c = (c >> 32) + cy;
+	}
+	(void)c;
+}
+
+#ifdef MP_CRYPTO_MASK_TVLA
+void mp_crypto_mask_tvla_probe(uint32_t v);
+#define _BN_PROBE(on, v) do { if(on) mp_crypto_mask_tvla_probe((uint32_t)(v)); } while(0)
+#else
+#define _BN_PROBE(on, v) ((void)0)
+#endif
+
+/* Exponent already sits in _w[1], en words, en <= MP_CRYPTO_BN_MAX.
+ * probe is public: 1 marks the blinded exponentiation for the host leakage test. */
+static mp_ret_t _bn_modexp_run(uint32_t *r, const uint32_t *base, int en, const uint32_t *m, int n, int probe) {
 	uint32_t n0;
 	int i;
 
-	if(n <= 0 || n > MP_CRYPTO_BN_MAX || en <= 0 || en > MP_CRYPTO_BN_MAX || (m[0] & 1u) == 0)
-		return(FALSE);
-	mp_crypto_bn_copy(_w[0], m, n);
-	mp_crypto_bn_zero(_w[1], n);
-	if(en < n)
-		mp_crypto_bn_copy(_w[1], exp, en);
-	else
-		mp_crypto_bn_copy(_w[1], exp, n);
-	/* a width above n would need a wider exponent buffer; the signature
-	 * algorithms never ask for one, and the high words would be ignored */
-	if(en > n)
-		return(FALSE);
-	mp_crypto_bn_mod(_w[2], base, n, _w[0], n);
+#ifndef MP_CRYPTO_MASK_TVLA
+	(void)probe;
+#endif
 
+	mp_crypto_bn_copy(_w[0], m, n);
+	mp_crypto_bn_mod(_w[2], base, n, _w[0], n);
 	mp_crypto_bn_zero(_w[3], n);
 	_w[3][0] = 1;
 	for(i = 0; i < 2 * 32 * n; i++)
 		_bn_dbl_mod(_w[3], _w[0], n);
-
 	n0 = _bn_n0(_w[0][0]);
 	mp_crypto_bn_zero(_w[5], n);
 	_w[5][0] = 1;
 	_bn_mont(_w[4], _w[5], _w[3], _w[0], n, n0);
 	_bn_mont(_w[5], _w[2], _w[3], _w[0], n, n0);
-
 	for(i = en * 32 - 1; i >= 0; i--) {
 		uint32_t bit = (_w[1][i >> 5] >> (i & 31)) & 1u;
 
 		_bn_mont(_w[4], _w[4], _w[4], _w[0], n, n0);
 		_bn_mont(_w[6], _w[4], _w[5], _w[0], n, n0);
 		mp_crypto_bn_cmov(_w[4], _w[6], n, bit);
+		/* Accumulator low words. Meaningful once the caller has blinded base and exponent. */
+		_BN_PROBE(probe, _w[4][0]);
+		if(n > 1)
+			_BN_PROBE(probe, _w[4][1]);
 	}
 	mp_crypto_bn_zero(_w[6], n);
 	_w[6][0] = 1;
 	_bn_mont(r, _w[4], _w[6], _w[0], n, n0);
 	return(TRUE);
+}
+
+mp_ret_t mp_crypto_bn_modexp(uint32_t *r, const uint32_t *base, const uint32_t *exp, int en, const uint32_t *m, int n) {
+	if(n <= 0 || n > MP_CRYPTO_BN_MAX || en <= 0 || en > MP_CRYPTO_BN_MAX)
+		return(FALSE);
+	/* Montgomery needs an odd modulus. The parity is the rejection bit. */
+	if(!mp_ct_public(m[0] & 1u))
+		return(FALSE);
+	/* Wider than the modulus is mp_crypto_bn_modexp_blind. Ignoring the extra
+	 * words would be a wrong power, so this refuses instead. */
+	if(en > n)
+		return(FALSE);
+	mp_crypto_bn_zero(_w[1], en);
+	mp_crypto_bn_copy(_w[1], exp, en);
+	return(_bn_modexp_run(r, base, en, m, n, 0));
+}
+
+mp_ret_t mp_crypto_bn_modexp_blind(uint32_t *r, const uint32_t *base, const uint32_t *exp, const uint32_t *m, int n, uint32_t mask_lo, uint32_t mask_hi) {
+	uint32_t cy;
+	int i;
+
+	if(n <= 0 || n > MP_CRYPTO_BN_MAX - 2)
+		return(FALSE);
+	/* Same parity rejection as mp_crypto_bn_modexp. An RSA prime is odd. */
+	if(!mp_ct_public(m[0] & 1u))
+		return(FALSE);
+	/* m is odd, so m - 1 fits in n words. The 64-bit multiple fits in n + 2. */
+	mp_crypto_bn_copy(_w[6], m, n);
+	mp_crypto_bn_zero(_w[7], n);
+	_w[7][0] = 1;
+	mp_crypto_bn_sub(_w[6], _w[6], _w[7], n);
+	_bn_mul_mask(_wide, _w[6], n, mask_lo, mask_hi);
+	cy = 0;
+	for(i = 0; i < n; i++)
+		cy = _bn_addw(&_wide[i], _wide[i], exp[i], cy);
+	cy = _bn_addw(&_wide[n], _wide[n], 0, cy);
+	cy = _bn_addw(&_wide[n + 1], _wide[n + 1], 0, cy);
+	(void)cy;
+	mp_crypto_bn_copy(_w[1], _wide, n + 2);
+	mp_crypto_wipe(_wide, (unsigned)(n + 2) * sizeof(uint32_t));
+	return(_bn_modexp_run(r, base, n + 2, m, n, 1));
 }
 
 mp_bool_t mp_crypto_bn_prime(const uint32_t *a, int n, int rounds, mp_crypto_bn_fill_t fill, void *user) {
@@ -494,21 +622,38 @@ mp_bool_t mp_crypto_bn_prime(const uint32_t *a, int n, int rounds, mp_crypto_bn_
 	if(mp_crypto_bn_sub(_nm1, a, _w[7], n))
 		return(NO);
 	/* a == 1. Every word of a - 1 is 0, and the shift below would not end. */
-	if(mp_crypto_bn_is_zero(_nm1, n))
+	if(mp_crypto_bn_is_zero_ct(_nm1, n))
 		return(NO);
 	mp_crypto_bn_copy(_odd, _nm1, n);
+	/* v2(a-1), fixed n*32-1 shifts. The later square loop still runs s-1
+	 * times: that count is a key-generation leak of the trailing zeros of
+	 * a-1, not of an online signature. */
 	s = 0;
-	while((_odd[0] & 1u) == 0) {
-		mp_crypto_bn_shr1(_odd, _odd, n);
-		s++;
+	{
+		uint32_t done = _odd[0] & 1u;
+		int k;
+
+		for(k = 0; k < n * 32 - 1; k++) {
+			uint32_t go = 1u ^ done;
+
+			mp_crypto_bn_shr1(_w[6], _odd, n);
+			mp_crypto_bn_cmov(_odd, _w[6], n, go);
+			s += (int)go;
+			done |= _odd[0] & 1u;
+		}
 	}
 	/* witnesses are drawn in [2, a - 2], i.e. 2 + a number mod (a - 3).
 	 * That interval is empty for the prime 3, at any width. */
 	_w[7][0] = 2;
-	if(mp_crypto_bn_sub(_bound, _nm1, _w[7], n) || mp_crypto_bn_is_zero(_bound, n)) {
+	{
+		uint32_t br = mp_crypto_bn_sub(_bound, _nm1, _w[7], n);
+		int z = mp_crypto_bn_is_zero_ct(_bound, n);
+
+		if(br || z) {
 		mp_crypto_bn_zero(_w[7], n);
 		_w[7][0] = 3;
-		return(mp_crypto_bn_cmp(a, _w[7], n) == 0 ? YES : NO);
+		return(mp_crypto_bn_cmp_ct(a, _w[7], n) == 0 ? YES : NO);
+		}
 	}
 	two[0] = 2;
 	for(round = 0; round < rounds; round++) {
@@ -518,30 +663,212 @@ mp_bool_t mp_crypto_bn_prime(const uint32_t *a, int n, int rounds, mp_crypto_bn_
 
 		fill(user, raw, (unsigned int)n * 4);
 		mp_crypto_bn_from_le(_witness, n, raw, (unsigned int)n * 4);
-		memset(raw, 0, sizeof(raw));
+		mp_crypto_wipe(raw, sizeof(raw));
 		mp_crypto_bn_mod(_witness, _witness, n, _bound, n);
 		mp_crypto_bn_zero(_w[7], n);
 		_w[7][0] = 2;
 		mp_crypto_bn_add(_witness, _witness, _w[7], n);
 		if(mp_crypto_bn_modexp(_x, _witness, _odd, n, a, n) != TRUE)
 			return(NO);
-		if((_x[0] == 1 && mp_crypto_bn_is_zero(_x + 1, n - 1)) || mp_crypto_bn_cmp(_x, _nm1, n) == 0)
-			continue;
+		{
+			uint32_t low1 = mp_ct_eq(_x[0], 1u);
+			uint32_t is_nm1;
+
+			if(n > 1)
+				low1 &= (uint32_t)mp_crypto_bn_is_zero_ct(_x + 1, n - 1);
+			is_nm1 = (uint32_t)mp_ct_is_zero((uint32_t)mp_crypto_bn_cmp_ct(_x, _nm1, n));
+			if(low1 | is_nm1)
+				continue;
+		}
 		matched = 0;
 		for(r = 1; r < s; r++) {
 			if(mp_crypto_bn_modexp(_x, _x, two, 1, a, n) != TRUE)
 				return(NO);
-			if(mp_crypto_bn_cmp(_x, _nm1, n) == 0) {
+			if(mp_crypto_bn_cmp_ct(_x, _nm1, n) == 0) {
 				matched = 1;
 				break;
 			}
-			if(_x[0] == 1 && mp_crypto_bn_is_zero(_x + 1, n - 1))
-				return(NO);
+			{
+				uint32_t low1 = mp_ct_eq(_x[0], 1u);
+
+				if(n > 1)
+					low1 &= (uint32_t)mp_crypto_bn_is_zero_ct(_x + 1, n - 1);
+				if(low1)
+					return(NO);
+			}
 		}
 		if(!matched)
 			return(NO);
 	}
 	return(YES);
+}
+
+/* x = x/2 mod m. x < m, m odd. dst does not alias x or _div_sub. */
+static void _bn_halve(uint32_t *dst, const uint32_t *x, const uint32_t *m, int n) {
+	uint32_t carry = mp_crypto_bn_add(_div_sub, x, m, n);
+	uint32_t c = carry;
+	uint32_t odd = x[0] & 1u;
+	int i;
+
+	for(i = n - 1; i >= 0; i--) {
+		uint32_t next = _div_sub[i] & 1u;
+
+		_div_sub[i] = (_div_sub[i] >> 1) | (c << 31);
+		c = next;
+	}
+	mp_crypto_bn_shr1(dst, x, n);
+	mp_crypto_bn_cmov(dst, _div_sub, n, odd);
+}
+
+static void _bn_subm(uint32_t *dst, const uint32_t *a, const uint32_t *b, const uint32_t *m, int n) {
+	uint32_t br = mp_crypto_bn_sub(dst, a, b, n);
+
+	mp_crypto_bn_add(_wide, dst, m, n);
+	mp_crypto_bn_cmov(dst, _wide, n, br);
+}
+
+/* One binary-gcd step. State is _w[0]=u, _w[1]=v, _w[2]=x1, _w[3]=x2. */
+static void _bn_inv_step(const uint32_t *m, int n) {
+	uint32_t *u = _w[0];
+	uint32_t *v = _w[1];
+	uint32_t *x1 = _w[2];
+	uint32_t *x2 = _w[3];
+	uint32_t *u_sh = _w[4];
+	uint32_t *x1_sh = _w[5];
+	uint32_t *v_sh = _w[6];
+	uint32_t *x2_sh = _w[7];
+	uint32_t *u_mv = _div_q;
+	uint32_t *v_mu = _div_q + n;
+	uint32_t *x1_mx = _div_num;
+	uint32_t *x2_mx = _div_num + n;
+	uint32_t u_even = 1u ^ (u[0] & 1u);
+	uint32_t v_even = 1u ^ (v[0] & 1u);
+	uint32_t both = (u[0] & 1u) & (v[0] & 1u);
+	uint32_t uge = _bn_ge(u, v, n);
+	uint32_t do_shu = u_even;
+	uint32_t do_shv = v_even & (1u ^ u_even);
+	uint32_t do_subu = both & uge;
+	uint32_t do_subv = both & (1u ^ uge);
+
+	_bn_halve(u_sh, u, m, n);
+	_bn_halve(x1_sh, x1, m, n);
+	_bn_halve(v_sh, v, m, n);
+	_bn_halve(x2_sh, x2, m, n);
+	mp_crypto_bn_sub(u_mv, u, v, n);
+	mp_crypto_bn_sub(v_mu, v, u, n);
+	_bn_subm(x1_mx, x1, x2, m, n);
+	_bn_subm(x2_mx, x2, x1, m, n);
+	mp_crypto_bn_cmov(u, u_sh, n, do_shu);
+	mp_crypto_bn_cmov(x1, x1_sh, n, do_shu);
+	mp_crypto_bn_cmov(v, v_sh, n, do_shv);
+	mp_crypto_bn_cmov(x2, x2_sh, n, do_shv);
+	mp_crypto_bn_cmov(u, u_mv, n, do_subu);
+	mp_crypto_bn_cmov(x1, x1_mx, n, do_subu);
+	mp_crypto_bn_cmov(v, v_mu, n, do_subv);
+	mp_crypto_bn_cmov(x2, x2_mx, n, do_subv);
+}
+
+/* g = gcd(a, b). Common factors of two come off in n*32 masked shifts.
+ * Stein then runs 3*n*32 steps. Values that fit in n words are below
+ * 2^(32n), and the slowest pair of that size, (2^(32n)-1, 2^(32n-1)),
+ * finishes in 3*32n-2 steps. A later step sees a zero operand and, because
+ * it is masked, does not change the other. g may alias a or b. */
+void mp_crypto_bn_gcd(uint32_t *g, const uint32_t *a, const uint32_t *b, int n) {
+	int bits, i, steps;
+	uint32_t common, ov;
+
+	if(n <= 0 || n > MP_CRYPTO_BN_MAX)
+		return;
+	mp_crypto_bn_copy(_w[0], a, n);
+	mp_crypto_bn_copy(_w[1], b, n);
+	bits = n << 5;
+	common = 0;
+	for(i = 0; i < bits; i++) {
+		uint32_t za = (uint32_t)mp_crypto_bn_is_zero_ct(_w[0], n);
+		uint32_t zb = (uint32_t)mp_crypto_bn_is_zero_ct(_w[1], n);
+		uint32_t both_even = (1u ^ (_w[0][0] & 1u)) & (1u ^ (_w[1][0] & 1u));
+		uint32_t go = both_even & (1u ^ (za & zb));
+
+		mp_crypto_bn_shr1(_w[2], _w[0], n);
+		mp_crypto_bn_shr1(_w[3], _w[1], n);
+		mp_crypto_bn_cmov(_w[0], _w[2], n, go);
+		mp_crypto_bn_cmov(_w[1], _w[3], n, go);
+		common += go;
+	}
+	steps = bits + bits + bits;
+	for(i = 0; i < steps; i++) {
+		uint32_t za = (uint32_t)mp_crypto_bn_is_zero_ct(_w[0], n);
+		uint32_t zb = (uint32_t)mp_crypto_bn_is_zero_ct(_w[1], n);
+		uint32_t active = (1u ^ za) & (1u ^ zb);
+		uint32_t a_even = 1u ^ (_w[0][0] & 1u);
+		uint32_t b_even = 1u ^ (_w[1][0] & 1u);
+		uint32_t both_odd = (_w[0][0] & 1u) & (_w[1][0] & 1u);
+		uint32_t age = _bn_ge(_w[0], _w[1], n);
+		uint32_t do_sha = active & a_even;
+		uint32_t do_shb = active & b_even & (1u ^ a_even);
+		uint32_t do_suba = active & both_odd & age;
+		uint32_t do_subb = active & both_odd & (1u ^ age);
+
+		mp_crypto_bn_shr1(_w[4], _w[0], n);
+		mp_crypto_bn_shr1(_w[5], _w[1], n);
+		mp_crypto_bn_sub(_w[2], _w[0], _w[1], n);
+		mp_crypto_bn_sub(_w[3], _w[1], _w[0], n);
+		mp_crypto_bn_cmov(_w[0], _w[4], n, do_sha);
+		mp_crypto_bn_cmov(_w[1], _w[5], n, do_shb);
+		mp_crypto_bn_cmov(_w[0], _w[2], n, do_suba);
+		mp_crypto_bn_cmov(_w[1], _w[3], n, do_subb);
+	}
+	{
+		uint32_t za = (uint32_t)mp_crypto_bn_is_zero_ct(_w[0], n);
+
+		mp_crypto_bn_cmov(_w[0], _w[1], n, za);
+	}
+	mp_crypto_bn_copy(g, _w[0], n);
+	mp_crypto_bn_zero(_w[3], n);
+	ov = 0;
+	for(i = 0; i < bits; i++) {
+		uint32_t go = mp_ct_lt((uint32_t)i, common);
+		uint32_t c = mp_crypto_bn_shl1(_w[2], g, n);
+
+		ov |= c & go;
+		mp_crypto_bn_cmov(g, _w[2], n, go);
+	}
+	mp_crypto_bn_cmov(g, _w[3], n, ov);
+}
+
+mp_ret_t mp_crypto_bn_modinv(uint32_t *r, const uint32_t *a, const uint32_t *m, int n) {
+	int steps, i;
+	uint32_t az, diff, ok;
+
+	if(n <= 0 || n > MP_CRYPTO_BN_MAX)
+		return(FALSE);
+	/* Parity of m is a precondition. An even modulus has no Montgomery inverse. */
+	if(!mp_ct_public(m[0] & 1u))
+		return(FALSE);
+	mp_crypto_bn_mod(_w[0], a, n, m, n);
+	/* A multiple of m has no inverse. The steps still run, so a zero does not
+	 * shorten the loop. u stays 0 and the extra steps only shift u. */
+	az = (uint32_t)mp_crypto_bn_is_zero_ct(_w[0], n);
+	mp_crypto_bn_copy(_w[1], m, n);
+	mp_crypto_bn_zero(_w[2], n);
+	_w[2][0] = 1;
+	mp_crypto_bn_zero(_w[3], n);
+	/* 3*n*32 covers the binary gcd. Once u is 0 the extra steps only shift u. */
+	steps = 3 * n * 32;
+	for(i = 0; i < steps; i++)
+		_bn_inv_step(m, n);
+	mp_crypto_bn_zero(_w[4], n);
+	_w[4][0] = 1;
+	diff = 0;
+	for(i = 0; i < n; i++)
+		diff |= _w[1][i] ^ _w[4][i];
+	ok = mp_ct_is_zero(diff) & (1u ^ az);
+	/* r is left as the caller passed it when ok is 0 */
+	mp_crypto_bn_cmov(r, _w[3], n, ok);
+	/* Whether an inverse exists is the return value. */
+	if(!mp_ct_public(ok))
+		return(FALSE);
+	return(TRUE);
 }
 
 /**@}*/

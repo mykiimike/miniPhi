@@ -26,6 +26,7 @@
 #include <string.h>
 
 #define SUPPORT_COMMON_CRYPTO_LOCK
+#define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_BN
 #define SUPPORT_COMMON_CRYPTO_HASH
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA256
@@ -33,8 +34,11 @@
 #define SUPPORT_COMMON_CRYPTO_RNG_HMAC_DRBG
 #define SUPPORT_COMMON_CRYPTO_SIGN_RSA
 #define MP_CRYPTO_RSA_BITS 3072
+#define MP_CRYPTO_RSA_BLINDING
+#define MP_CRYPTO_RSA_TEST
 
 #include <mp.h>
+#include "../../../ct/ct.h"
 #include "../../../hash/sha256/sha256.h"
 #include "../../../hash/hash.h"
 #include "../../../mac/hmac/hmac.h"
@@ -44,6 +48,7 @@
 #include "../rsa.h"
 
 #include "../../../lock/lock.c"
+#include "../../../ct/ct.c"
 /* bn.c and rsa.c each have a scratch named _wide; one translation unit needs two of them */
 #define _wide _bn_wide
 #include "../../../bn/bn.c"
@@ -476,6 +481,10 @@ static int test_d(void) {
 	return(0);
 }
 
+static mp_crypto_hmac_drbg_t _hook_drbg;
+
+static int _hook(uint8_t *dst, unsigned int len);
+
 static int test_key(void) {
 	static const uint8_t seed[32] = {
 		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
@@ -490,14 +499,20 @@ static int test_key(void) {
 	static uint32_t kinv[MP_CRYPTO_RSA_WPRIME];
 	static uint32_t pm1[MP_CRYPTO_RSA_WPRIME];
 	static uint32_t qm1[MP_CRYPTO_RSA_WPRIME];
-	static uint32_t phi[MP_CRYPTO_RSA_WMOD];
 	static uint32_t prod[MP_CRYPTO_RSA_WMOD + 1];
 	static uint32_t wide[MP_CRYPTO_RSA_WMOD * 2];
 	static uint32_t rem[MP_CRYPTO_RSA_WMOD];
+	static uint8_t sig_b[MP_CRYPTO_RSA_SIG];
 	unsigned int n;
+	unsigned int i;
 	int wp = MP_CRYPTO_RSA_WPRIME;
 	int wm = MP_CRYPTO_RSA_WMOD;
 
+	if(mp_crypto_hmac_drbg_init(&_hook_drbg, "SHA256", seed, sizeof(seed), "hook", 4, NULL, 0) != TRUE)
+		return(fail("hook"));
+	mp_crypto_rsa_test_random(_hook);
+	mp_crypto_rsa_test_blinding(-1);
+	mp_crypto_rsa_test_fault(0);
 	if(mp_crypto_rsa_keypair(seed, sizeof(seed), priv, pub) != TRUE)
 		return(fail("keypair"));
 	if(memcmp(pub, priv, MP_CRYPTO_RSA_PUB) != 0)
@@ -511,15 +526,52 @@ static int test_key(void) {
 	mp_crypto_bn_from_be(kinv, wp, priv + MP_CRYPTO_RSA_OFF_QINV, MP_CRYPTO_RSA_PRIME);
 	if((kp[0] & 1u) == 0 || (kq[0] & 1u) == 0)
 		return(fail("prime parity"));
-	if((kp[wp - 1] & 0x80000000u) == 0 || (kq[wp - 1] & 0x80000000u) == 0)
+	if((kp[0] & 3u) != 3u || (kq[0] & 3u) != 3u)
+		return(fail("prime mod 4"));
+	if((kp[wp - 1] & 0xC0000000u) != 0xC0000000u || (kq[wp - 1] & 0xC0000000u) != 0xC0000000u)
 		return(fail("prime top"));
+	if(!mp_crypto_rsa_test_pair(kp, kq))
+		return(fail("fips pair"));
+	{
+		int i, hi = 0;
+
+		for(i = wp; i < wm; i++)
+			hi |= kd[i] != 0;
+		if(!hi)
+			return(fail("d small"));
+		if(kd[wp] == 1) {
+			int only = 1;
+
+			for(i = 0; i < wp; i++)
+				only &= kd[i] == 0;
+			for(i = wp + 1; i < wm; i++)
+				only &= kd[i] == 0;
+			if(only)
+				return(fail("d == 2^(nlen/2)"));
+		}
+	}
 	sub1(pm1, kp, wp);
 	sub1(qm1, kq, wp);
-	ref_mul(phi, pm1, qm1, wp);
 	mul_word(prod, kd, wm, _E);
-	ref_mod(rem, prod, wm + 1, phi, wm);
-	if(!is_one(rem, wm))
-		return(fail("d*e mod phi"));
+	if(prod[0] < 1) {
+		int i;
+		uint32_t br = 1;
+
+		for(i = 0; i < wm + 1; i++) {
+			uint64_t v = (uint64_t)prod[i] - br;
+
+			prod[i] = (uint32_t)v;
+			br = (uint32_t)(v >> 63);
+		}
+	}
+	else
+		prod[0] -= 1;
+	ref_mod(rem, prod, wm + 1, pm1, wp);
+	if(!mp_crypto_bn_is_zero(rem, wp))
+		return(fail("d*e mod (p-1)"));
+	ref_mod(rem, prod, wm + 1, qm1, wp);
+	if(!mp_crypto_bn_is_zero(rem, wp))
+		return(fail("d*e mod (q-1)"));
 	ref_mul(wide, kinv, kq, wp);
 	ref_mod(rem, wide, wm, kp, wp);
 	if(!is_one(rem, wp))
@@ -533,6 +585,144 @@ static int test_key(void) {
 		return(fail("verify accepted a different message"));
 	if(mp_crypto_rsa_verify(_stored_pub, "miniPhi", 7, _stored_sig, MP_CRYPTO_RSA_SIG) != YES)
 		return(fail("stored signature"));
+	memcpy(sig_b, sig, sizeof(sig));
+	mp_crypto_rsa_test_blinding(0);
+	n = mp_crypto_rsa_sign(priv, "miniPhi", 7, sig);
+	if(n != MP_CRYPTO_RSA_SIG || memcmp(sig, sig_b, sizeof(sig)) != 0)
+		return(fail("blind"));
+	if(mp_crypto_rsa_verify(pub, "miniPhi", 7, sig, n) != YES)
+		return(fail("blind verify"));
+	/* Exponent blinding stays on with the base blind off. No draw fails closed. */
+	mp_crypto_rsa_test_random(NULL);
+	memset(sig, 0xa5, sizeof(sig));
+	n = mp_crypto_rsa_sign(priv, "miniPhi", 7, sig);
+#ifdef MP_CRYPTO_SCA
+	if(n != MP_CRYPTO_RSA_SIG || memcmp(sig, sig_b, sizeof(sig)) != 0)
+		return(fail("exp blind sca"));
+#else
+	if(n != 0)
+		return(fail("exp blind no rng"));
+	for(i = 0; i < sizeof(sig); i++) {
+		if(sig[i])
+			return(fail("exp blind wipe"));
+	}
+#endif
+	mp_crypto_rsa_test_random(_hook);
+#ifdef MP_CRYPTO_SCA
+	/* The exponent masks are drawn again. The signature bytes stay the same. */
+	n = mp_crypto_rsa_sign(priv, "miniPhi", 7, sig);
+	if(n != MP_CRYPTO_RSA_SIG || memcmp(sig, sig_b, sizeof(sig)) != 0)
+		return(fail("sca repeat"));
+	test_mask_entropy_fail = 1;
+	memset(sig, 0xa5, sizeof(sig));
+	n = mp_crypto_rsa_sign(priv, "miniPhi", 7, sig);
+	test_mask_entropy_fail = 0;
+	if(n != 0)
+		return(fail("sca entropy"));
+	for(i = 0; i < sizeof(sig); i++) {
+		if(sig[i])
+			return(fail("sca entropy wipe"));
+	}
+#endif
+	mp_crypto_rsa_test_blinding(1);
+	for(i = 1; i <= 2; i++) {
+		memset(sig, 0xa5, sizeof(sig));
+		mp_crypto_rsa_test_fault((int)i);
+		n = mp_crypto_rsa_sign(priv, "miniPhi", 7, sig);
+		mp_crypto_rsa_test_fault(0);
+		if(n != 0)
+			return(fail("fault sign"));
+		{
+			unsigned int b;
+
+			for(b = 0; b < sizeof(sig); b++) {
+				if(sig[b])
+					return(fail("fault wipe"));
+			}
+		}
+	}
+	mp_crypto_rsa_test_random(NULL);
+	memset(sig, 0xa5, sizeof(sig));
+	n = mp_crypto_rsa_sign(priv, "miniPhi", 7, sig);
+#ifdef MP_CRYPTO_SCA
+	/* r, m1 and m2 come from the mask generator, not from this hook. */
+	if(n != MP_CRYPTO_RSA_SIG || memcmp(sig, sig_b, sizeof(sig)) != 0)
+		return(fail("sca without rsa rng"));
+#else
+	if(n != 0)
+		return(fail("no rng"));
+	for(i = 0; i < sizeof(sig); i++) {
+		if(sig[i])
+			return(fail("no rng wipe"));
+	}
+#endif
+	mp_crypto_rsa_test_random(_hook);
+	mp_crypto_rsa_test_blinding(-1);
+	return(0);
+}
+
+static int _hook(uint8_t *dst, unsigned int len) {
+	return(mp_crypto_hmac_drbg_generate(&_hook_drbg, dst, len, NULL, 0) == TRUE);
+}
+
+static int test_coprime(void) {
+	static uint32_t a[MP_CRYPTO_RSA_WPRIME];
+	static uint32_t b[MP_CRYPTO_RSA_WPRIME];
+	int wp = MP_CRYPTO_RSA_WPRIME;
+	int i;
+
+	memset(a, 0, sizeof(a));
+	a[0] = 3;
+	sub1(b, a, wp);
+	if(_pm1_mod_e(a) != 2 || _pm1_mod_e(a) != mp_crypto_bn_mod_u32(b, wp, _E) || !_gcd_e(a))
+		return(fail("coprime 3"));
+	a[0] = _E + 1u;
+	sub1(b, a, wp);
+	if(_pm1_mod_e(a) != 0 || _gcd_e(a) || _pm1_mod_e(a) != mp_crypto_bn_mod_u32(b, wp, _E))
+		return(fail("coprime e+1"));
+	for(i = 0; i < 32; i++) {
+		int w;
+
+		for(w = 0; w < wp; w++)
+			a[w] = rnd();
+		a[0] |= 1u;
+		sub1(b, a, wp);
+		if(_pm1_mod_e(a) != mp_crypto_bn_mod_u32(b, wp, _E))
+			return(fail("coprime fold"));
+		if((_pm1_mod_e(a) != 0) != _gcd_e(a))
+			return(fail("coprime bit"));
+	}
+	return(0);
+}
+
+static int test_planted(void) {
+	static uint32_t p[MP_CRYPTO_RSA_WPRIME];
+	static uint32_t q[MP_CRYPTO_RSA_WPRIME];
+	int wp = MP_CRYPTO_RSA_WPRIME;
+	int spins;
+
+	memset(p, 0, sizeof(p));
+	memset(q, 0, sizeof(q));
+	p[wp - 1] = 0xC0000003u;
+	q[wp - 1] = 0xD0000001u;
+	p[0] = 3;
+	q[0] = 5;
+	for(spins = 0; spins < 64; spins++) {
+		if(mp_crypto_bn_mod_u32(p, wp, _E) != 1 && mp_crypto_bn_mod_u32(q, wp, _E) != 1)
+			break;
+		p[0] += 2;
+		q[0] += 2;
+	}
+	if(spins == 64 || !mp_crypto_rsa_test_pair(p, q))
+		return(fail("far pair"));
+	memcpy(q, p, sizeof(p));
+	q[0] = p[0] + 2;
+	if(mp_crypto_rsa_test_pair(p, q))
+		return(fail("close pair"));
+	q[wp - 1] = 0x80000001u;
+	q[wp / 2] = 0xFFFFFFFFu;
+	if(mp_crypto_rsa_test_pair(p, q))
+		return(fail("one top bit"));
 	return(0);
 }
 
@@ -551,6 +741,10 @@ int main(void) {
 	if(test_div())
 		return(1);
 	if(test_d())
+		return(1);
+	if(test_coprime())
+		return(1);
+	if(test_planted())
 		return(1);
 	if(test_key())
 		return(1);

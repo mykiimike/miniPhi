@@ -30,6 +30,7 @@
 #define SUPPORT_COMMON_CRYPTO_SIGN_RSA
 #define MP_CRYPTO_RSA_BITS 3072
 #define SUPPORT_COMMON_CRYPTO_KEM_RSAKEM
+#define SUPPORT_COMMON_CRYPTO_RNG
 #define SUPPORT_COMMON_CRYPTO_SELFTEST
 #define MP_CRYPTO_SELFTEST_RSAKEM
 #include <mp.h>
@@ -38,6 +39,7 @@
 #include <crypto/bn.h>
 #include <crypto/rsa.h>
 #include <crypto/rsakem.h>
+#include <crypto/rng.h>
 #include <crypto/selftest.h>
 
 void test_printk(const char *fmt, ...) {
@@ -46,6 +48,19 @@ void test_printk(const char *fmt, ...) {
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
+}
+
+static uint32_t _host_rng = 1;
+
+mp_ret_t mp_crypto_rng_bytes(void *out, unsigned int size) {
+	uint8_t *p = out;
+	unsigned int i;
+
+	for(i = 0; i < size; i++) {
+		_host_rng = _host_rng * 1664525u + 1013904223u;
+		p[i] = (uint8_t)(_host_rng >> 16);
+	}
+	return(TRUE);
 }
 
 #include "../../hash/shake/shake.c"

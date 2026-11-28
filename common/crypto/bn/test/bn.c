@@ -27,11 +27,13 @@
 #include <string.h>
 
 #define SUPPORT_COMMON_CRYPTO_LOCK
+#define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_BN
 #define MP_CRYPTO_RSA_BITS 3072
 
 #include <mp.h>
 #include "../../lock/lock.h"
+#include "../../ct/ct.h"
 #include "../bn.h"
 
 #if MP_CRYPTO_BN_MAX < 48 || MP_CRYPTO_BN_PRIME_MAX < 48
@@ -39,6 +41,7 @@
 #endif
 
 #include "../../lock/lock.c"
+#include "../../ct/ct.c"
 #include "../bn.c"
 
 static int cases;
@@ -1251,9 +1254,380 @@ static int exp_n(int n) {
 	return(1);
 }
 
+static void check_ct(int n, int trials) {
+	uint32_t a[MP_CRYPTO_BN_MAX];
+	uint32_t b[MP_CRYPTO_BN_MAX];
+	int t, i;
+
+	for(t = 0; t < trials && !stop(); t++) {
+		rand_words(a, n);
+		rand_words(b, n);
+		if((t % 5) == 0)
+			memcpy(b, a, (size_t)n * sizeof(uint32_t));
+		if((t % 5) == 1) {
+			memset(b, 0, (size_t)n * sizeof(uint32_t));
+			b[0] = a[0] ^ 1u;
+		}
+		if((t % 5) == 2) {
+			memcpy(b, a, (size_t)n * sizeof(uint32_t));
+			b[n - 1] ^= 0x80000000u;
+		}
+		enter();
+		expect(mp_crypto_bn_cmp_ct(a, b, n) == mp_crypto_bn_cmp(a, b, n), tag("cmp_ct", n));
+		expect(mp_crypto_bn_cmp_ct(b, a, n) == mp_crypto_bn_cmp(b, a, n), tag("cmp_ct swap", n));
+		expect(mp_crypto_bn_ge_ct(a, b, n) == (mp_crypto_bn_cmp(a, b, n) >= 0), tag("ge_ct", n));
+		expect(mp_crypto_bn_is_zero_ct(a, n) == mp_crypto_bn_is_zero(a, n), tag("z_ct", n));
+		leave();
+	}
+	memset(a, 0, (size_t)n * sizeof(uint32_t));
+	enter();
+	expect(mp_crypto_bn_is_zero_ct(a, n) == 1, tag("z_ct 0", n));
+	expect(mp_crypto_bn_cmp_ct(a, a, n) == 0, tag("cmp_ct eq", n));
+	leave();
+	for(i = 0; i < n; i++) {
+		memset(a, 0, (size_t)n * sizeof(uint32_t));
+		a[i] = 1u << (i & 31);
+		enter();
+		expect(mp_crypto_bn_is_zero_ct(a, n) == 0, tag("z_ct bit", n));
+		leave();
+	}
+}
+
+static void check_inv(int n, int trials) {
+	uint32_t a[MP_CRYPTO_BN_MAX];
+	uint32_t m[MP_CRYPTO_BN_MAX];
+	uint32_t r[MP_CRYPTO_BN_MAX];
+	uint32_t prod[MP_CRYPTO_BN_MAX * 2];
+	uint32_t rem[MP_CRYPTO_BN_MAX];
+	uint32_t one[MP_CRYPTO_BN_MAX];
+	int t;
+
+	memset(one, 0, sizeof(one));
+	one[0] = 1;
+	for(t = 0; t < trials && !stop(); t++) {
+		odd_mod(m, n);
+		if(n == 1 && m[0] < 3)
+			m[0] = 3;
+		rand_words(a, n);
+		enter();
+		if(mp_crypto_bn_modinv(r, a, m, n) != TRUE) {
+			leave();
+			continue;
+		}
+		mp_crypto_bn_mul(prod, r, a, n);
+		mp_crypto_bn_mod(rem, prod, n * 2, m, n);
+		leave();
+		words(tag("inv", n), rem, one, n);
+	}
+	memset(a, 0, (size_t)n * sizeof(uint32_t));
+	a[0] = 1;
+	odd_mod(m, n);
+	if(n == 1 && m[0] < 3)
+		m[0] = 3;
+	enter();
+	expect(mp_crypto_bn_modinv(r, a, m, n) == TRUE, tag("inv 1", n));
+	leave();
+	words(tag("inv 1", n), r, one, n);
+	m[0] &= ~1u;
+	enter();
+	expect(mp_crypto_bn_modinv(r, a, m, n) == FALSE, tag("inv even", n));
+	leave();
+}
+
+static int ref_z(const uint32_t *a, int n) {
+	int i;
+
+	for(i = 0; i < n; i++)
+		if(a[i])
+			return(0);
+	return(1);
+}
+
+static void gcd_shr1(uint32_t *a, int n) {
+	uint32_t c = 0;
+	int i;
+
+	for(i = n - 1; i >= 0; i--) {
+		uint32_t next = a[i] & 1u;
+
+		a[i] = (a[i] >> 1) | (c << 31);
+		c = next;
+	}
+}
+
+static void gcd_shl1(uint32_t *a, int n) {
+	uint32_t c = 0;
+	int i;
+
+	for(i = 0; i < n; i++) {
+		uint32_t next = a[i] >> 31;
+
+		a[i] = (a[i] << 1) | c;
+		c = next;
+	}
+}
+
+/* Variable-time binary gcd, the previous key-generation algorithm. */
+static void ref_gcd(uint32_t *g, const uint32_t *aa, const uint32_t *bb, int n) {
+	uint32_t a[MP_CRYPTO_BN_MAX];
+	uint32_t b[MP_CRYPTO_BN_MAX];
+	int shift = 0;
+	int guard = n * 32 * 4 + 4;
+
+	memcpy(a, aa, (size_t)n * sizeof(uint32_t));
+	memcpy(b, bb, (size_t)n * sizeof(uint32_t));
+	while(guard-- && ((a[0] | b[0]) & 1u) == 0 && !ref_z(a, n)) {
+		gcd_shr1(a, n);
+		gcd_shr1(b, n);
+		shift++;
+	}
+	while(guard-- && !ref_z(a, n) && !ref_z(b, n)) {
+		while((a[0] & 1u) == 0 && !ref_z(a, n))
+			gcd_shr1(a, n);
+		while((b[0] & 1u) == 0 && !ref_z(b, n))
+			gcd_shr1(b, n);
+		if(ref_z(a, n) || ref_z(b, n))
+			break;
+		if(ref_cmp(a, b, n) >= 0)
+			ref_sub(a, a, b, n);
+		else
+			ref_sub(b, b, a, n);
+	}
+	if(ref_z(b, n))
+		memcpy(g, a, (size_t)n * sizeof(uint32_t));
+	else
+		memcpy(g, b, (size_t)n * sizeof(uint32_t));
+	while(shift--)
+		gcd_shl1(g, n);
+}
+
+static void set_word(uint32_t *a, int n, uint32_t w) {
+	memset(a, 0, (size_t)n * sizeof(uint32_t));
+	a[0] = w;
+}
+
+static void check_one_gcd(const uint32_t *a, const uint32_t *b, int n, const char *msg) {
+	uint32_t g[MP_CRYPTO_BN_MAX];
+	uint32_t exp[MP_CRYPTO_BN_MAX];
+	uint32_t sa[MP_CRYPTO_BN_MAX];
+	uint32_t sb[MP_CRYPTO_BN_MAX];
+
+	memcpy(sa, a, (size_t)n * sizeof(uint32_t));
+	memcpy(sb, b, (size_t)n * sizeof(uint32_t));
+	ref_gcd(exp, a, b, n);
+	enter();
+	mp_crypto_bn_gcd(g, a, b, n);
+	leave();
+	words(msg, g, exp, n);
+	expect(memcmp(a, sa, (size_t)n * sizeof(uint32_t)) == 0, msg);
+	expect(memcmp(b, sb, (size_t)n * sizeof(uint32_t)) == 0, msg);
+	memcpy(sa, a, (size_t)n * sizeof(uint32_t));
+	enter();
+	mp_crypto_bn_gcd(sa, sa, b, n);
+	leave();
+	words(msg, sa, exp, n);
+}
+
+static void check_gcd(int n, int trials) {
+	uint32_t a[MP_CRYPTO_BN_MAX];
+	uint32_t b[MP_CRYPTO_BN_MAX];
+	int t;
+
+	if(n <= 2) {
+		set_word(a, n, 0);
+		set_word(b, n, 0);
+		check_one_gcd(a, b, n, tag("gcd 0,0", n));
+		set_word(b, n, 1);
+		check_one_gcd(a, b, n, tag("gcd 0,1", n));
+		check_one_gcd(b, a, n, tag("gcd 1,0", n));
+		set_word(a, n, 15);
+		set_word(b, n, 25);
+		check_one_gcd(a, b, n, tag("gcd 15,25", n));
+		set_word(a, n, 8);
+		set_word(b, n, 12);
+		check_one_gcd(a, b, n, tag("gcd 8,12", n));
+		set_word(a, n, 6);
+		set_word(b, n, 9);
+		check_one_gcd(a, b, n, tag("gcd 6,9", n));
+		set_word(a, n, 7);
+		check_one_gcd(a, a, n, tag("gcd eq", n));
+		set_word(b, n, 8);
+		check_one_gcd(a, b, n, tag("gcd even", n));
+		/* (2^(32n)-1, 2^(32n-1)) is the slow Stein pair for this width. */
+		memset(a, 0xff, (size_t)n * sizeof(uint32_t));
+		memset(b, 0, (size_t)n * sizeof(uint32_t));
+		b[n - 1] = 0x80000000u;
+		check_one_gcd(a, b, n, tag("gcd worst", n));
+	}
+	for(t = 0; t < trials && !stop(); t++) {
+		rand_words(a, n);
+		rand_words(b, n);
+		if((t % 4) == 0)
+			memcpy(b, a, (size_t)n * sizeof(uint32_t));
+		if((t % 4) == 1)
+			a[0] &= ~1u;
+		if((t % 4) == 2) {
+			a[0] &= ~1u;
+			b[0] &= ~1u;
+		}
+		check_one_gcd(a, b, n, tag("gcd", n));
+	}
+}
+
+static void check_inv_edges(void) {
+	static const struct {
+		uint32_t m, a, r;
+		int ok;
+	} tab[] = {
+		{ 5, 2, 3, 1 },
+		{ 5, 1, 1, 1 },
+		{ 5, 4, 4, 1 },
+		{ 5, 0, 0, 0 },
+		{ 5, 5, 0, 0 },
+		{ 9, 6, 0, 0 },
+		{ 3, 2, 2, 1 },
+		{ 7, 4, 2, 1 },
+		{ 15, 1, 1, 1 },
+		{ 15, 14, 14, 1 },
+		{ 15, 4, 4, 1 }
+	};
+	uint32_t a[2], m[2], r[2], prod[4], rem[2], one[2], saved[2];
+	unsigned int k;
+
+	memset(one, 0, sizeof(one));
+	one[0] = 1;
+	for(k = 0; k < sizeof(tab) / sizeof(tab[0]); k++) {
+		memset(a, 0, sizeof(a));
+		memset(m, 0, sizeof(m));
+		a[0] = tab[k].a;
+		m[0] = tab[k].m;
+		wipe(r, 1, 0xA5A5A5A5u);
+		memcpy(saved, r, sizeof(uint32_t));
+		enter();
+		expect(mp_crypto_bn_modinv(r, a, m, 1) == (tab[k].ok ? TRUE : FALSE), "inv edge");
+		leave();
+		if(!tab[k].ok) {
+			expect(r[0] == saved[0], "inv edge r");
+			continue;
+		}
+		expect(r[0] == tab[k].r, "inv edge value");
+		enter();
+		mp_crypto_bn_mul(prod, r, a, 1);
+		mp_crypto_bn_mod(rem, prod, 2, m, 1);
+		leave();
+		words("inv edge prod", rem, one, 1);
+	}
+	/* Even operand, two words, coprime to an odd modulus. */
+	memset(a, 0, sizeof(a));
+	memset(m, 0, sizeof(m));
+	a[0] = 2;
+	m[0] = 0xFFFFFFFBu;
+	m[1] = 0x1u;
+	wipe(r, 2, 0);
+	enter();
+	expect(mp_crypto_bn_modinv(r, a, m, 2) == TRUE, "inv even wide");
+	mp_crypto_bn_mul(prod, r, a, 2);
+	mp_crypto_bn_mod(rem, prod, 4, m, 2);
+	leave();
+	words("inv even wide", rem, one, 2);
+	/* a == m, no inverse, r unchanged. */
+	memcpy(a, m, sizeof(m));
+	wipe(r, 2, 0xA5A5A5A5u);
+	enter();
+	expect(mp_crypto_bn_modinv(r, a, m, 2) == FALSE, "inv a=m");
+	leave();
+	expect(r[0] == 0xA5A5A5A5u && r[1] == 0xA5A5A5A5u, "inv a=m r");
+}
+
+static void check_blind(void) {
+	uint32_t m[4], base[4], exp[4], r[4], got[4], one[4];
+	uint32_t masks[][2] = {
+		{ 0, 0 },
+		{ 1, 0 },
+		{ 0, 1 },
+		{ 0xffffffffu, 0xffffffffu },
+		{ 0x9e3779b9u, 0x6a09e667u }
+	};
+	unsigned int k;
+	int n;
+
+	/* 65537 is prime, so a mask multiple of (m-1) does not change the power. */
+	memset(m, 0, sizeof(m));
+	memset(base, 0, sizeof(base));
+	memset(exp, 0, sizeof(exp));
+	memset(one, 0, sizeof(one));
+	m[0] = 65537u;
+	base[0] = 3;
+	exp[0] = 5;
+	one[0] = 1;
+	n = 1;
+	enter();
+	expect(mp_crypto_bn_modexp(r, base, exp, n, m, n) == TRUE, "blind ref");
+	leave();
+	for(k = 0; k < sizeof(masks) / sizeof(masks[0]); k++) {
+		enter();
+		expect(mp_crypto_bn_modexp_blind(got, base, exp, m, n, masks[k][0], masks[k][1]) == TRUE, "blind ret");
+		leave();
+		words("blind 65537", got, r, n);
+	}
+	/* r may alias the base */
+	memcpy(got, base, sizeof(base));
+	enter();
+	expect(mp_crypto_bn_modexp_blind(got, got, exp, m, n, 7, 9) == TRUE, "blind alias");
+	leave();
+	words("blind alias", got, r, n);
+	exp[0] = 65536u;
+	enter();
+	expect(mp_crypto_bn_modexp_blind(got, base, exp, m, n, 0, 1) == TRUE, "blind fermat");
+	leave();
+	words("blind fermat", got, one, n);
+
+	/* 2^61-1 is prime. */
+	n = 2;
+	memset(m, 0, sizeof(m));
+	memset(base, 0, sizeof(base));
+	memset(exp, 0, sizeof(exp));
+	m[0] = 0xffffffffu;
+	m[1] = 0x1fffffffu;
+	base[0] = 2;
+	exp[0] = 11;
+	enter();
+	expect(mp_crypto_bn_modexp(r, base, exp, n, m, n) == TRUE, "blind p61 ref");
+	leave();
+	enter();
+	expect(mp_crypto_bn_modexp_blind(got, base, exp, m, n, 0xffffffffu, 3) == TRUE, "blind p61");
+	leave();
+	words("blind p61", got, r, n);
+	enter();
+	expect(mp_crypto_bn_modexp_blind(base, base, exp, m, n, 1, 0x80000000u) == TRUE, "blind p61 b");
+	leave();
+	words("blind p61 b", base, r, n);
+
+	memset(r, 0xa5, sizeof(r));
+	m[0] = 2;
+	enter();
+	expect(mp_crypto_bn_modexp_blind(r, got, exp, m, 1, 1, 1) == FALSE, "blind even");
+	leave();
+	expect(r[0] == 0xa5a5a5a5u, "blind even r");
+	m[0] = 3;
+	enter();
+	expect(mp_crypto_bn_modexp_blind(r, got, exp, m, 0, 1, 1) == FALSE, "blind n0");
+	expect(mp_crypto_bn_modexp_blind(r, got, exp, m, MP_CRYPTO_BN_MAX - 1, 1, 1) == FALSE, "blind wide");
+	leave();
+	expect(r[0] == 0xa5a5a5a5u && r[3] == 0xa5a5a5a5u, "blind wide r");
+}
+
 int main(void) {
 	int i;
 
+	check_blind();
+	if(failed)
+		goto done;
+	check_inv(1, 40);
+	check_inv(2, 20);
+	check_inv_edges();
+	if(failed)
+		goto done;
 	constants();
 	for(i = 0; i < (int)(sizeof(sizes) / sizeof(sizes[0])); i++) {
 		int n = sizes[i];
@@ -1261,6 +1635,8 @@ int main(void) {
 		if(stop())
 			break;
 		edges(n);
+		check_gcd(n, n > 8 ? 1 : 8);
+		check_ct(n, 200);
 		check_fast(n, 2000);
 		check_endian(n, 400);
 		check_mul(n, mul_n(n));
@@ -1273,6 +1649,12 @@ int main(void) {
 		primes();
 		clean_check();
 	}
+	if(!stop()) {
+		check_inv(8, 4);
+		check_inv(16, 2);
+		check_inv(MP_CRYPTO_BN_MAX, 1);
+	}
+done:
 	printf("bn cases %d failed %d\n", cases, failed);
 	return(failed ? 1 : 0);
 }

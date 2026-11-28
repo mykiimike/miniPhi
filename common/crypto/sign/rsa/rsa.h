@@ -72,13 +72,44 @@
 	/** @} */
 
 	/**
-	 * Two primes of MP_CRYPTO_RSA_BITS / 2 from seed, which is at least 32 bytes of
-	 * entropy. FALSE when the seed is short or no prime shows up. Far too
-	 * slow for the screen.
+	 * Two primes of MP_CRYPTO_RSA_BITS / 2, each congruent to 3 (mod 4). seed is
+	 * at least 32 bytes and is mixed into the DRBG; the prime bytes also come
+	 * from mp_crypto_rng_bytes. FALSE when the seed is short, the RNG is absent
+	 * or refuses, or no prime satisfies the FIPS 186-5 A.1.3 checks. Existing
+	 * keys are not rewritten. Far too slow for the screen.
 	 */
 	mp_ret_t mp_crypto_rsa_keypair(const void *seed, unsigned int seedlen, void *priv, void *pub);
-	/** PKCS#1 v1.5 SHA-256. Writes MP_CRYPTO_RSA_SIG bytes and returns that, or 0. */
+	/**
+	 * PKCS#1 v1.5 SHA-256. Writes MP_CRYPTO_RSA_SIG bytes and returns that, or 0.
+	 * The signature is checked with the public exponent before it is returned.
+	 * dp and dq are always blinded with fresh multiples of (p-1) and (q-1),
+	 * each mask at least 2^32 and at most 64 bits, scanned at len(p)+64 bits.
+	 * Without MP_CRYPTO_SCA the masks come from mp_crypto_rng_bytes; a failed
+	 * draw returns 0 and wipes sig, including when base blinding is off.
+	 * With MP_CRYPTO_RSA_BLINDING (the default) the base is blinded too; a
+	 * missing RNG then returns 0. Turning that setting off signs the message
+	 * representative, still with blinded exponents. MP_CRYPTO_SCA keeps base
+	 * blinding on and draws r and the masks from one mask generator; no entropy
+	 * returns 0. The key layout does not change. The test blinding hook does
+	 * not disable exponent blinding. Generated primes are 3 (mod 4), so the
+	 * one bit of dp that a multiple of (p-1) cannot hide is the least bit,
+	 * and it is 1. A stored prime with v2(p-1) > 1 still exposes the bits
+	 * below that valuation: every exponent congruent to dp modulo (p-1)
+	 * shares them.
+	 */
 	unsigned int mp_crypto_rsa_sign(const void *priv, const void *msg, unsigned int len, uint8_t *sig);
+	#ifdef MP_CRYPTO_RSA_TEST
+		/** on is 0 or 1, or -1 to follow MP_CRYPTO_RSA_BLINDING. Host tests only.
+		 * Base blinding only. Exponent blinding stays on. Ignored for the base
+		 * when MP_CRYPTO_SCA is set: base blinding stays on. */
+		void mp_crypto_rsa_test_blinding(int on);
+		/** half is 1 or 2 to flip that CRT result, or 0 to leave it. Host tests only. */
+		void mp_crypto_rsa_test_fault(int half);
+		/** fn replaces mp_crypto_rng_bytes. NULL uses the module, which may be absent. */
+		void mp_crypto_rsa_test_random(int (*fn)(uint8_t *, unsigned int));
+		/** 1 when p and q pass the top-two-bits, (p-1) mod e != 0 and distance checks. */
+		int mp_crypto_rsa_test_pair(const uint32_t *p, const uint32_t *q);
+	#endif
 	/**
 	 * PKCS#1 v1.5 SHA-256 with a wrapped private key. fuse is a slot of role
 	 * MP_CRYPTO_FUSE_DS. wrapped is MP_CRYPTO_RSA_FUSE_WRAPPED bytes. The modulus is 3072 bits.
