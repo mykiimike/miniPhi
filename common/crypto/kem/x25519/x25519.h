@@ -51,17 +51,22 @@
 	 * out and the inputs are 32 bytes, little-endian.
 	 */
 	void mp_crypto_x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32]);
+	/*
+	 * Every buffer has a size. An input (pub, priv, ct) must be exactly
+	 * MP_CRYPTO_X25519_PUB, _PRIV or _CT bytes, an output at least that many;
+	 * otherwise nothing is written and the call returns FALSE, 0 or NO.
+	 */
 	/** FALSE when the seed is shorter than 32 bytes. The seed is the private key. */
-	mp_ret_t mp_crypto_x25519_keypair(const void *seed, unsigned int seedlen, void *priv, void *pub);
+	mp_ret_t mp_crypto_x25519_keypair(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize);
 	/**
 	 * DHKEM(X25519, HKDF-SHA256). coins is the 32-byte ephemeral secret.
 	 * Returns 32, or 0.
 	 */
-	unsigned int mp_crypto_x25519_encaps(const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct);
+	unsigned int mp_crypto_x25519_encaps(const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/** YES when ctlen is 32. ss is the DHKEM shared secret. */
-	mp_bool_t mp_crypto_x25519_decaps(const void *priv, const void *ct, unsigned int ctlen, uint8_t *ss);
+	mp_bool_t mp_crypto_x25519_decaps(void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	/** Prints once and returns NO when this series has no X25519 accelerator. */
-	mp_bool_t mp_crypto_x25519_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss);
+	mp_bool_t mp_crypto_x25519_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	#ifdef MP_ARCH_X25519
 		mp_bool_t mp_arch_x25519_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss);
 	#endif

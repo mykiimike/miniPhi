@@ -77,24 +77,24 @@ mp_bool_t mp_crypto_selftest_x25519(void) {
 		goto done;
 	for(i = 0; i < 32; i++)
 		seed[i] = (uint8_t)i;
-	if(mp_crypto_x25519_keypair(seed, 32, priv, pub) != TRUE)
+	if(mp_crypto_x25519_keypair(seed, 32, priv, MP_CRYPTO_X25519_PRIV, pub, MP_CRYPTO_X25519_PUB) != TRUE)
 		goto done;
 	if(mp_crypto_selftest_equal(pub, _pk, 32) != YES)
 		goto done;
 	for(i = 0; i < 32; i++)
 		coins[i] = (uint8_t)(32 + i);
-	if(mp_crypto_x25519_encaps(pub, coins, 32, ss, ct) != 32)
+	if(mp_crypto_x25519_encaps(pub, MP_CRYPTO_X25519_PUB, coins, 32, ss, MP_CRYPTO_X25519_SS, ct, MP_CRYPTO_X25519_CT) != 32)
 		goto done;
 	if(mp_crypto_selftest_equal(ct, _enc, 32) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(ss, _ss, 32) != YES)
 		goto done;
-	if(mp_crypto_x25519_decaps(priv, ct, 32, back) != YES)
+	if(mp_crypto_x25519_decaps(priv, MP_CRYPTO_X25519_PRIV, ct, 32, back, MP_CRYPTO_X25519_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, ss, 32) != YES)
 		goto done;
 	ct[0] ^= 1;
-	if(mp_crypto_x25519_decaps(priv, ct, 32, back) != YES)
+	if(mp_crypto_x25519_decaps(priv, MP_CRYPTO_X25519_PRIV, ct, 32, back, MP_CRYPTO_X25519_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, ss, 32) == YES)
 		goto done;

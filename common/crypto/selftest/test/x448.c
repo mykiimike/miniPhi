@@ -49,7 +49,11 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#define _sha512_k _phi_sha512_k
+#define _sha512_iv _phi_sha512_iv
 #include "../../hash/sha512/sha512.c"
+#undef _sha512_k
+#undef _sha512_iv
 #include "../../hash/index.c"
 #include "../../mac/hmac/hmac.c"
 #include "../../kdf/hkdf/hkdf.c"

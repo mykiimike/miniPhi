@@ -97,32 +97,32 @@ mp_bool_t mp_crypto_selftest_x448(void) {
 		goto done;
 	for(i = 0; i < 56; i++)
 		seed[i] = (uint8_t)i;
-	if(mp_crypto_x448_keypair(seed, 56, priv, pub) != TRUE)
+	if(mp_crypto_x448_keypair(seed, 56, priv, MP_CRYPTO_X448_PRIV, pub, MP_CRYPTO_X448_PUB) != TRUE)
 		goto done;
 	if(mp_crypto_selftest_equal(pub, _pk, 56) != YES)
 		goto done;
 	for(i = 0; i < 56; i++)
 		coins[i] = (uint8_t)(56 + i);
-	if(mp_crypto_x448_encaps(pub, coins, 56, ss, ct) != 56)
+	if(mp_crypto_x448_encaps(pub, MP_CRYPTO_X448_PUB, coins, 56, ss, MP_CRYPTO_X448_SS, ct, MP_CRYPTO_X448_CT) != 56)
 		goto done;
 	if(mp_crypto_selftest_equal(ct, _enc, 56) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(ss, _ss, 64) != YES)
 		goto done;
-	if(mp_crypto_x448_decaps(priv, ct, 56, back) != YES)
+	if(mp_crypto_x448_decaps(priv, MP_CRYPTO_X448_PRIV, ct, 56, back, MP_CRYPTO_X448_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, ss, 64) != YES)
 		goto done;
 	ct[0] ^= 1;
-	if(mp_crypto_x448_decaps(priv, ct, 56, back) != YES)
+	if(mp_crypto_x448_decaps(priv, MP_CRYPTO_X448_PRIV, ct, 56, back, MP_CRYPTO_X448_SS) != YES)
 		goto done;
 	if(mp_crypto_selftest_equal(back, ss, 64) == YES)
 		goto done;
 	memset(ct, 0, 56);
-	if(mp_crypto_x448_decaps(priv, ct, 56, back) != NO)
+	if(mp_crypto_x448_decaps(priv, MP_CRYPTO_X448_PRIV, ct, 56, back, MP_CRYPTO_X448_SS) != NO)
 		goto done;
 	memset(pub, 0, 56);
-	if(mp_crypto_x448_encaps(pub, coins, 56, ss, ct) != 0)
+	if(mp_crypto_x448_encaps(pub, MP_CRYPTO_X448_PUB, coins, 56, ss, MP_CRYPTO_X448_SS, ct, MP_CRYPTO_X448_CT) != 0)
 		goto done;
 	ok = YES;
 done:

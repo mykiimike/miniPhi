@@ -49,7 +49,13 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
+#define _sha256_k _phi_sha256_k
+#define _sha256_iv _phi_sha256_iv
+#define _sha256_block _phi_sha256_block
 #include "../../hash/sha256/sha256.c"
+#undef _sha256_k
+#undef _sha256_iv
+#undef _sha256_block
 #include "../../hash/index.c"
 #include "../../mac/hmac/hmac.c"
 #include "../../kdf/hkdf/hkdf.c"

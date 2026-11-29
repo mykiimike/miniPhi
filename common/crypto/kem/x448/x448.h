@@ -51,17 +51,22 @@
 	 * out and the inputs are 56 bytes, little-endian.
 	 */
 	void mp_crypto_x448(uint8_t out[56], const uint8_t scalar[56], const uint8_t point[56]);
+	/*
+	 * Every buffer has a size. An input (pub, priv, ct) must be exactly
+	 * MP_CRYPTO_X448_PUB, _PRIV or _CT bytes, an output at least that many;
+	 * otherwise nothing is written and the call returns FALSE, 0 or NO.
+	 */
 	/** FALSE when the seed is shorter than 56 bytes. The seed is the private key. */
-	mp_ret_t mp_crypto_x448_keypair(const void *seed, unsigned int seedlen, void *priv, void *pub);
+	mp_ret_t mp_crypto_x448_keypair(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize);
 	/**
 	 * DHKEM(X448, HKDF-SHA512). coins is the 56-byte ephemeral secret.
 	 * Returns 56, or 0. 0 includes a Diffie-Hellman output of 56 zero bytes.
 	 */
-	unsigned int mp_crypto_x448_encaps(const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct);
+	unsigned int mp_crypto_x448_encaps(const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/** YES when ctlen is 56 and the Diffie-Hellman output is not all zeros. ss is 64 bytes. */
-	mp_bool_t mp_crypto_x448_decaps(const void *priv, const void *ct, unsigned int ctlen, uint8_t *ss);
+	mp_bool_t mp_crypto_x448_decaps(void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	/** Prints once and returns NO when this series has no X448 accelerator. */
-	mp_bool_t mp_crypto_x448_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss);
+	mp_bool_t mp_crypto_x448_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	#ifdef MP_ARCH_X448
 		mp_bool_t mp_arch_x448_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss);
 	#endif
