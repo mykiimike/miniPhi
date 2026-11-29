@@ -22,78 +22,30 @@
 
 #ifdef ESP32C6
 
-#include <string.h>
+#include "../engine.h"
 
 /**
 @defgroup mpArchESP32Hsm HSM
 
 @ingroup mpArchESP32
 
-The C6 RNG data register. One byte is taken from each read, and the
-reads are spaced, because a back-to-back word is not a fresh sample
-while the radios are off. An all-zero buffer is refused so a stopped
-block does not seed the DRBG.
+The C6 RNG data register is at C6_LPPERI+0x8, and bit 24 of C6_LPPERI+0
+only clocks it. Espressif's bootloader_random_enable (ESP-IDF
+components/bootloader_support/src/bootloader_random_esp32c6.c) feeds
+that register from the SAR ADC: bus and function clocks, a digital
+pattern on an internal channel, regi2c calibration, the analog I2C
+clock, then a continuous conversion. The radio is the other source,
+and boot leaves it stopped. None of the SAR ADC entropy sequence is
+described by a register this port already has (adc.c powers a oneshot
+conversion, which is not that path). The data register is not read.
 
 @{
 */
 
-#define _CLK  0x00UL
-#define _DATA 0x08UL
-#define _CK   (1UL << 24)
-
-/* SYSTIMER unit 0 is 16 MHz. 256 counts is 16 us between bytes. */
-#define _UNIT0_OP (C6_SYSTIMER + 0x04UL)
-#define _VALUE_LO (C6_SYSTIMER + 0x44UL)
-#define _GAP      256UL
-
-static void _on(void) {
-	static int up;
-
-	if(up)
-		return;
-	c6_set(C6_LPPERI + _CLK, _CK);
-	up = 1;
-}
-
-static unsigned long _time(void) {
-	unsigned long n;
-
-	c6_write(_UNIT0_OP, 1UL << 29);
-	c6_write(_UNIT0_OP, 1UL << 30);
-	for(n = 0; n < 1000UL && (c6_read(_UNIT0_OP) & (1UL << 29)) == 0; n++)
-		;
-	return(c6_read(_VALUE_LO));
-}
-
-static uint8_t _byte(void) {
-	unsigned long start, spins, word;
-
-	word = c6_read(C6_LPPERI + _DATA);
-	start = _time();
-	spins = 0;
-	do {
-		word ^= c6_read(C6_LPPERI + _DATA);
-		spins++;
-	} while(_time() - start < _GAP && spins < 1000UL);
-	return((uint8_t)word);
-}
-
 mp_bool_t mp_arch_hsm_entropy(void *out, unsigned int size) {
-	uint8_t *bytes = out;
-	unsigned int i;
-	int any = 0;
-
-	_on();
-	for(i = 0; i < size; i++) {
-		bytes[i] = _byte();
-		if(bytes[i])
-			any = 1;
-	}
-	if(!any) {
-		memset(out, 0, size);
-		return(NO);
-	}
-	return(YES);
+	if(out && size)
+		mp_arch_crypto_wipe(out, size);
+	return(NO);
 }
 
 /**@}*/

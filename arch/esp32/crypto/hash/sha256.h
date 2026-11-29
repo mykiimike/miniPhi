@@ -29,6 +29,7 @@
 		uint8_t block[64];
 		uint8_t used;
 		uint8_t started;
+		uint8_t failed;
 	} mp_arch_sha256_t;
 
 #endif

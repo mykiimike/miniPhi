@@ -23,6 +23,7 @@
 #ifdef ESP32C6
 
 #include <string.h>
+#include "../engine.h"
 
 /**
 @defgroup mpArchESP32Hmac HMAC
@@ -30,8 +31,13 @@
 @ingroup mpArchESP32
 
 Upstream HMAC-SHA-256. The key is an eFuse slot whose purpose is 8.
-The engine is the SHA block, so one fuse MAC runs at a time. A block
-is 64 bytes. The first byte of a word sits in the low 8 bits.
+A key in RAM is refused: the peripheral has no key register, only a
+slot index (write-only, three bits), so the bytes of the key never
+appear in a register software can clear. The engine is the SHA block
+and stays armed from init until final or drop. Each call holds the
+crypto lock. Between calls mp_arch_hmac_engine_busy() is set so SHA
+and DS leave this core alone. A block is 64 bytes. The first byte of
+a word sits in the low 8 bits.
 
 @{
 */
@@ -56,6 +62,9 @@ is 64 bytes. The first byte of a word sits in the low 8 bits.
 #define _PAD      0xF0UL
 #define _ONLY     0xF4UL
 
+#define _SHA_H    0x40UL
+#define _SHA_M    0x80UL
+
 #define _UP 8u
 
 static struct {
@@ -67,6 +76,10 @@ static struct {
 	uint8_t gen;
 	uint64_t bytes;
 } _st;
+
+int mp_arch_hmac_engine_busy(void) {
+	return(_st.started != 0);
+}
 
 static void _clock(void) {
 	c6_write(C6_PCR + _PCR_HMAC, 1UL | 2UL);
@@ -87,7 +100,37 @@ static int _idle(void) {
 }
 
 static void _wipe(void) {
-	memset(&_st, 0, sizeof(_st));
+	mp_arch_crypto_wipe(&_st, sizeof(_st));
+}
+
+static void _clear_msg(void) {
+	unsigned int i;
+
+	for(i = 0; i < 16; i++)
+		c6_write(C6_HMAC + _MSG + i * 4UL, 0);
+}
+
+static void _clear_out(void) {
+	unsigned int i;
+
+	for(i = 0; i < 8; i++)
+		c6_write(C6_HMAC + _OUT + i * 4UL, 0);
+}
+
+/* Digest and message windows of the shared SHA core. */
+static void _clear_sha(void) {
+	unsigned int i;
+
+	for(i = 0; i < 8; i++)
+		c6_write(C6_SHA + _SHA_H + i * 4UL, 0);
+	for(i = 0; i < 16; i++)
+		c6_write(C6_SHA + _SHA_M + i * 4UL, 0);
+}
+
+static void _clear_engine(void) {
+	_clear_msg();
+	_clear_out();
+	_clear_sha();
 }
 
 static void _put(const uint8_t *block) {
@@ -98,21 +141,29 @@ static void _put(const uint8_t *block) {
 
 		memcpy(&word, block + i * 4, 4);
 		c6_write(C6_HMAC + _MSG + i * 4UL, word);
+		mp_arch_crypto_wipe(&word, sizeof(word));
 	}
 }
 
 /** write one block and strobe SET_MESSAGE_ONE. mark is 0, or ING, END, PAD, ONLY. */
 static int _block(const uint8_t *block, unsigned long mark) {
+	int ok = 0;
+
 	if(!_idle())
 		return(0);
 	_put(block);
 	c6_write(C6_HMAC + _ONE, 1UL);
 	if(!_idle())
-		return(0);
-	if(!mark)
-		return(1);
+		goto out;
+	if(!mark) {
+		ok = 1;
+		goto out;
+	}
 	c6_write(C6_HMAC + mark, 1UL);
-	return(_idle());
+	ok = _idle();
+out:
+	_clear_msg();
+	return(ok);
 }
 
 static int _arm(unsigned int slot, unsigned int purpose) {
@@ -126,6 +177,12 @@ static int _arm(unsigned int slot, unsigned int purpose) {
 	return(1);
 }
 
+static void _abort(void) {
+	_clock();
+	_clear_engine();
+	_wipe();
+}
+
 /**
  * @brief Start an upstream MAC on a slot
  *
@@ -134,23 +191,28 @@ static int _arm(unsigned int slot, unsigned int purpose) {
  * @return NO when the peripheral rejects the slot
  */
 mp_bool_t mp_arch_hmac_fuse_init(uint8_t *gen, unsigned int slot) {
+	unsigned char lkey;
 	uint8_t next;
+	mp_bool_t ok = NO;
 
 	if(!gen)
 		return(NO);
+	lkey = mp_arch_crypto_lock();
 	next = (uint8_t)(_st.gen + 1);
 	if(next == 0)
 		next = 1;
 	if(!_arm(slot, _UP)) {
-		_clock();
-		_wipe();
-		return(NO);
+		_abort();
+		goto out;
 	}
 	_wipe();
 	_st.started = 1;
 	_st.gen = next;
 	*gen = next;
-	return(YES);
+	ok = YES;
+out:
+	mp_arch_crypto_unlock(lkey);
+	return(ok);
 }
 
 /**
@@ -161,9 +223,11 @@ mp_bool_t mp_arch_hmac_fuse_init(uint8_t *gen, unsigned int slot) {
  */
 void mp_arch_hmac_fuse_update(uint8_t gen, const void *data, unsigned int size) {
 	const uint8_t *bytes = data;
+	unsigned char lkey;
 
+	lkey = mp_arch_crypto_lock();
 	if(!_st.started || gen != _st.gen || !data || !size)
-		return;
+		goto out;
 	while(size) {
 		unsigned int take = 64 - _st.used;
 
@@ -178,15 +242,16 @@ void mp_arch_hmac_fuse_update(uint8_t gen, const void *data, unsigned int size) 
 			continue;
 		if(_st.has_held) {
 			if(!_block(_st.held, _ING)) {
-				_clock();
-				_wipe();
-				return;
+				_abort();
+				goto out;
 			}
 		}
 		memcpy(_st.held, _st.block, 64);
 		_st.has_held = 1;
 		_st.used = 0;
 	}
+out:
+	mp_arch_crypto_unlock(lkey);
 }
 
 static void _length(uint8_t *block, uint64_t bits) {
@@ -217,10 +282,14 @@ mp_bool_t mp_arch_hmac_fuse_final(uint8_t gen, uint8_t *tag) {
 	uint8_t last[64];
 	uint64_t bits;
 	unsigned int i;
+	unsigned char lkey;
 	int one;
+	mp_bool_t ok = NO;
 
+	memset(last, 0, sizeof(last));
+	lkey = mp_arch_crypto_lock();
 	if(!_st.started || gen != _st.gen || !tag)
-		return(NO);
+		goto out;
 	bits = _st.bytes << 3;
 
 	if(!_st.has_held) {
@@ -266,48 +335,88 @@ mp_bool_t mp_arch_hmac_fuse_final(uint8_t gen, uint8_t *tag) {
 		uint32_t word = (uint32_t)c6_read(C6_HMAC + _OUT + i * 4UL);
 
 		memcpy(tag + i * 4, &word, 4);
+		mp_arch_crypto_wipe(&word, sizeof(word));
 	}
+	_clear_out();
 	c6_write(C6_HMAC + _DONE, 1UL);
+	_clear_sha();
 	_wipe();
-	return(YES);
+	ok = YES;
+	goto out;
 fail:
-	_clock();
-	_wipe();
-	return(NO);
+	_abort();
+out:
+	mp_arch_crypto_wipe(last, sizeof(last));
+	mp_arch_crypto_unlock(lkey);
+	return(ok);
 }
 
 /** drops a MAC that will not reach final */
 void mp_arch_hmac_fuse_drop(uint8_t gen) {
-	if(_st.started && gen == _st.gen) {
-		_clock();
-		_wipe();
-	}
+	unsigned char lkey;
+
+	lkey = mp_arch_crypto_lock();
+	if(_st.started && gen == _st.gen)
+		_abort();
+	mp_arch_crypto_unlock(lkey);
 }
 
 /**
  * @brief Derive the RSA_DS key from a slot
  *
  * Purpose 7, or 5 when the slot also re-enables JTAG. The result stays
- * in the peripheral for the digital signature block.
+ * in the peripheral for the digital signature block. An upstream MAC
+ * that is still armed is left alone: this returns NO instead of
+ * resetting that core.
  *
  * @param[in] slot KEY index
- * @return NO when the burned purpose is not a DS purpose or the block refuses
+ * @return NO when the burned purpose is not a DS purpose, an upstream MAC is armed, or the block refuses
  */
 mp_bool_t mp_arch_hmac_downstream(unsigned int slot) {
 	unsigned int purpose = mp_arch_fuse_purpose(slot);
+	unsigned char lkey;
+	mp_bool_t ok = NO;
 
 	if(purpose != 7u && purpose != 5u)
 		return(NO);
-	if(_st.started) {
-		_clock();
-		_wipe();
-	}
+	lkey = mp_arch_crypto_lock();
+	if(_st.started)
+		goto out;
 	if(!_arm(slot, purpose) || !_idle()) {
 		c6_write(C6_HMAC + _INV_DS, 1UL);
-		_clock();
-		return(NO);
+		_abort();
+		goto out;
 	}
-	return(YES);
+	ok = YES;
+out:
+	mp_arch_crypto_unlock(lkey);
+	return(ok);
+}
+
+/**
+ * @brief Refuse a key in RAM
+ *
+ * The peripheral takes an eFuse slot only. The software MAC runs.
+ *
+ * @return NO
+ */
+mp_bool_t mp_arch_hmac_init(mp_arch_hmac_t *hw, const mp_crypto_hash_algo_t *algo, const uint8_t *key, unsigned int keylen) {
+	(void)hw;
+	(void)algo;
+	(void)key;
+	(void)keylen;
+	return(NO);
+}
+
+void mp_arch_hmac_update(mp_arch_hmac_t *hw, const uint8_t *data, unsigned int size) {
+	(void)hw;
+	(void)data;
+	(void)size;
+}
+
+void mp_arch_hmac_final(mp_arch_hmac_t *hw, uint8_t *tag) {
+	(void)hw;
+	(void)tag;
 }
 
 /**@}*/

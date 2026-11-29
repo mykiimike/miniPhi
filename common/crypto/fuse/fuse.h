@@ -53,6 +53,8 @@
 	#define MP_CRYPTO_FUSE_RSAKEM 12u
 	/** X448. */
 	#define MP_CRYPTO_FUSE_X448 13u
+	/** FrodoKEM. */
+	#define MP_CRYPTO_FUSE_FRODO 14u
 
 	typedef struct mp_crypto_fuse_s mp_crypto_fuse_t;
 

@@ -23,6 +23,7 @@
 #ifdef ESP32C6
 
 #include <string.h>
+#include "../engine.h"
 
 /**
 @defgroup mpArchESP32Xts XTS
@@ -30,9 +31,10 @@
 @ingroup mpArchESP32
 
 One manual XTS-AES line for an external-flash address. The key is the
-eFuse slot whose purpose is XTS-AES-128. The line is 16, 32 or 64
-bytes and the address is aligned to that. The result is copied out
-and then destroyed, so the SPI controller does not keep it.
+eFuse slot whose purpose is XTS-AES-128; this block has no key register
+software can write. The line is 16, 32 or 64 bytes and the address is
+aligned to that. The plaintext window is cleared after the copy, then
+the result is destroyed, so the SPI controller does not keep it.
 
 @{
 */
@@ -54,6 +56,13 @@ static int _state(unsigned long want) {
 			return(1);
 	}
 	return(0);
+}
+
+static void _clear_plain(void) {
+	unsigned int i;
+
+	for(i = 0; i < 16; i++)
+		c6_write(C6_SPI0 + _PLAIN + i * 4UL, 0);
 }
 
 static void _off(void) {
@@ -78,39 +87,52 @@ static void _off(void) {
 unsigned int mp_arch_xts_crypt(unsigned int slot, unsigned long address, const void *in, unsigned int len, void *out) {
 	unsigned int linesize;
 	unsigned int i;
+	unsigned int n = 0;
+	unsigned char lkey;
 	uint8_t got[64];
 
 	(void)slot;
 	if(!in || !out || (len != 16 && len != 32 && len != 64) || (address & (len - 1)) != 0)
 		return(0);
 	linesize = len == 16 ? 0 : (len == 32 ? 1 : 2);
-	if((c6_read(C6_SPI0 + _STATE) & 3UL) != 0)
+	lkey = mp_arch_crypto_lock();
+	if((c6_read(C6_SPI0 + _STATE) & 3UL) != 0) {
+		_clear_plain();
 		_off();
+	}
 	c6_set(C6_HP_SYS, 1UL);
 	c6_write(C6_SPI0 + _LINE, linesize);
 	c6_write(C6_SPI0 + _DEST, 0);
 	c6_write(C6_SPI0 + _ADDR, address);
-	for(i = 0; i < len / 4; i++) {
+	for(i = 0; i < (len >> 2); i++) {
 		uint32_t word;
 
 		memcpy(&word, (const uint8_t *)in + i * 4, 4);
 		c6_write(C6_SPI0 + _PLAIN + i * 4UL, word);
+		mp_arch_crypto_wipe(&word, sizeof(word));
 	}
 	c6_write(C6_SPI0 + _TRIG, 1UL);
 	if(!_state(2)) {
+		_clear_plain();
 		_off();
-		return(0);
+		goto out;
 	}
-	for(i = 0; i < len / 4; i++) {
+	for(i = 0; i < (len >> 2); i++) {
 		uint32_t word = (uint32_t)c6_read(C6_SPI0 + _PLAIN + i * 4UL);
 
 		memcpy(got + i * 4, &word, 4);
+		mp_arch_crypto_wipe(&word, sizeof(word));
 	}
+	_clear_plain();
 	_off();
 	if(memcmp(got, in, len) == 0)
-		return(0);
+		goto out;
 	memcpy(out, got, len);
-	return(len);
+	n = len;
+out:
+	mp_arch_crypto_wipe(got, sizeof(got));
+	mp_arch_crypto_unlock(lkey);
+	return(n);
 }
 
 /**@}*/

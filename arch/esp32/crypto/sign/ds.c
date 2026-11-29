@@ -23,6 +23,7 @@
 #ifdef ESP32C6
 
 #include <string.h>
+#include "../engine.h"
 
 /**
 @defgroup mpArchESP32Ds RSA_DS
@@ -31,8 +32,11 @@
 
 One RSA signature. HMAC derives the AES key from the eFuse slot and
 the peripheral decrypts the wrapped private key. The plaintext key
-does not leave the block. The wrapped bytes are IV, Y, M, r, then the
-box, 1216 bytes. X and Z are 3072-bit big-endian integers.
+does not leave the block and is not in a window this file can write;
+finish plus the HMAC invalidate strobe is what drops it. The wrapped
+bytes are IV, Y, M, r, then the box, 1216 bytes. X and Z are 3072-bit
+big-endian integers. Y, M, r, the box, IV, X and Z are cleared on the
+way out, and so are the AES key and text windows this core shares.
 
 @{
 */
@@ -55,6 +59,12 @@ box, 1216 bytes. X and Z are 3072-bit big-endian integers.
 #define _PCR_RSA  0xD0UL
 #define _PCR_DS   0xE0UL
 
+/* AES key and text windows, the same map as cipher/aes.c. */
+#define _AES_TEXT_IN  0x20UL
+#define _AES_TEXT_OUT 0x30UL
+
+extern int mp_arch_hmac_engine_busy(void) __attribute__((weak));
+
 static void _clock(unsigned long off) {
 	c6_write(C6_PCR + off, 1UL | 2UL);
 	c6_write(C6_PCR + off, 1UL);
@@ -70,6 +80,29 @@ static int _idle(void) {
 	return(0);
 }
 
+static void _zero(unsigned long addr, unsigned int nwords) {
+	unsigned int i;
+
+	for(i = 0; i < nwords; i++)
+		c6_write(addr + i * 4UL, 0);
+}
+
+static void _clear_ds(void) {
+	_zero(C6_DS + _Y, 96);
+	_zero(C6_DS + _M, 96);
+	_zero(C6_DS + _RB, 96);
+	_zero(C6_DS + _BOX, 12);
+	_zero(C6_DS + _IV, 4);
+	_zero(C6_DS + _X, 96);
+	_zero(C6_DS + _Z, 96);
+}
+
+static void _clear_aes(void) {
+	_zero(C6_AES, 8);
+	_zero(C6_AES + _AES_TEXT_IN, 4);
+	_zero(C6_AES + _AES_TEXT_OUT, 4);
+}
+
 static void _store(unsigned long addr, const uint8_t *bytes, unsigned int nwords) {
 	unsigned int i;
 
@@ -78,6 +111,7 @@ static void _store(unsigned long addr, const uint8_t *bytes, unsigned int nwords
 
 		memcpy(&word, bytes + i * 4, 4);
 		c6_write(addr + i * 4UL, word);
+		mp_arch_crypto_wipe(&word, sizeof(word));
 	}
 }
 
@@ -90,6 +124,7 @@ static void _store_be(unsigned long addr, const uint8_t *be) {
 		uint32_t word = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 
 		c6_write(addr + i * 4UL, word);
+		mp_arch_crypto_wipe(&word, sizeof(word));
 	}
 }
 
@@ -104,6 +139,7 @@ static void _load_be(uint8_t *be, unsigned long addr) {
 		p[1] = (uint8_t)(word >> 16);
 		p[2] = (uint8_t)(word >> 8);
 		p[3] = (uint8_t)word;
+		mp_arch_crypto_wipe(&word, sizeof(word));
 	}
 }
 
@@ -111,6 +147,14 @@ static void _finish(void) {
 	c6_write(C6_DS + _FINISH, 1UL);
 	_idle();
 	c6_write(C6_HMAC + 0x64UL, 1UL);
+}
+
+static void _drop(void) {
+	_clear_ds();
+	_clear_aes();
+	_finish();
+	_clear_ds();
+	_clear_aes();
 }
 
 /**
@@ -125,14 +169,19 @@ static void _finish(void) {
 unsigned int mp_arch_rsa_sign_fuse(unsigned int slot, const void *wrapped, const uint8_t *em, uint8_t *sig) {
 	const uint8_t *w = wrapped;
 	unsigned long check;
+	unsigned char lkey;
+	unsigned int n = 0;
 
 	if(!wrapped || !em || !sig)
 		return(0);
+	lkey = mp_arch_crypto_lock();
+	if(mp_arch_hmac_engine_busy && mp_arch_hmac_engine_busy())
+		goto locked;
 	_clock(_PCR_AES);
 	_clock(_PCR_RSA);
 	_clock(_PCR_DS);
 	if(mp_arch_hmac_downstream(slot) != YES)
-		return(0);
+		goto locked;
 	c6_write(C6_DS + _START, 1UL);
 	if(!_idle() || c6_read(C6_DS + _WRONG) != 0)
 		goto fail;
@@ -149,11 +198,14 @@ unsigned int mp_arch_rsa_sign_fuse(unsigned int slot, const void *wrapped, const
 	if((check & 1UL) != 0)
 		goto fail;
 	_load_be(sig, C6_DS + _Z);
-	_finish();
-	return(384);
+	_drop();
+	n = 384;
+	goto locked;
 fail:
-	_finish();
-	return(0);
+	_drop();
+locked:
+	mp_arch_crypto_unlock(lkey);
+	return(n);
 }
 
 /**@}*/

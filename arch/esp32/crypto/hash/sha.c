@@ -23,6 +23,7 @@
 #ifdef ESP32C6
 
 #include <string.h>
+#include "../engine.h"
 
 /**
 @defgroup mpArchESP32Sha SHA
@@ -31,8 +32,14 @@
 
 Typical SHA on the C6. One engine serves SHA-1 and SHA-256. A context
 keeps the chaining value, so a second digest restores it and continues.
-The first byte of a word sits in the low 8 bits, which is the memory
-image of the message and of the digest.
+The engine is not held across calls: each block locks, restores H,
+writes M, then copies H back and clears both. The first byte of a word
+sits in the low 8 bits, which is the memory image of the message and
+of the digest.
+
+HMAC upstream leaves this core armed between its own calls. Init then
+returns NO and the digest stays in software. A context already on the
+engine fails closed instead of writing over that MAC.
 
 @{
 */
@@ -47,26 +54,43 @@ image of the message and of the digest.
 #define _SHA1   0
 #define _SHA256 2
 
+/* Defined by the HMAC accelerator when that module is linked. */
+extern int mp_arch_hmac_engine_busy(void) __attribute__((weak));
+
 typedef struct {
 	uint32_t hash[8];
 	uint64_t bytes;
 	uint8_t block[64];
 	uint8_t used;
 	uint8_t started;
+	uint8_t failed;
 } _sha_t;
 
-static void _on(void) {
-	static int up;
-
-	if(up)
-		return;
+static void _reset(void) {
 	/* Clock on, then a reset pulse. DS and HMAC share this core and hold
 	 * it while their own reset bit stays set. */
 	c6_write(C6_PCR + 0xCCUL, 1UL | (1UL << 1));
 	c6_write(C6_PCR + 0xCCUL, 1UL);
 	c6_clr(C6_PCR + 0xE0UL, 1UL << 1);
 	c6_clr(C6_PCR + 0xE4UL, 1UL << 1);
+}
+
+static void _on(void) {
+	static int up;
+
+	if(up)
+		return;
+	_reset();
 	up = 1;
+}
+
+static void _clear(void) {
+	unsigned int i;
+
+	for(i = 0; i < 8; i++)
+		c6_write(C6_SHA + _H + (unsigned long)i * 4UL, 0);
+	for(i = 0; i < 16; i++)
+		c6_write(C6_SHA + _M + (unsigned long)i * 4UL, 0);
 }
 
 static int _idle(void) {
@@ -84,12 +108,33 @@ static void _word_write(unsigned long addr, const uint8_t *src) {
 
 	memcpy(&word, src, 4);
 	c6_write(addr, word);
+	mp_arch_crypto_wipe(&word, sizeof(word));
 }
 
-static void _block(_sha_t *hw, int mode, int words) {
+static int _busy_hmac(void) {
+	return(mp_arch_hmac_engine_busy && mp_arch_hmac_engine_busy());
+}
+
+/* hash, block and used stay as they were: export hands them to software */
+static void _poison(_sha_t *hw) {
+	hw->failed = 1;
+}
+
+static int _block(_sha_t *hw, int mode, int words) {
+	unsigned char lkey;
 	int i;
 
-	_idle();
+	if(hw->failed)
+		return(0);
+	lkey = mp_arch_crypto_lock();
+	if(_busy_hmac()) {
+		_poison(hw);
+		mp_arch_crypto_unlock(lkey);
+		return(0);
+	}
+	_on();
+	if(!_idle())
+		goto stuck;
 	c6_write(C6_SHA + _MODE, (unsigned long)mode);
 	if(hw->started) {
 		for(i = 0; i < words; i++)
@@ -99,15 +144,28 @@ static void _block(_sha_t *hw, int mode, int words) {
 		_word_write(C6_SHA + _M + (unsigned long)i * 4UL, hw->block + i * 4);
 	c6_write(C6_SHA + (hw->started ? _CONT : _START), 1UL);
 	hw->started = 1;
-	_idle();
+	if(!_idle())
+		goto stuck;
 	for(i = 0; i < words; i++)
 		hw->hash[i] = (uint32_t)c6_read(C6_SHA + _H + (unsigned long)i * 4UL);
+	_clear();
 	hw->used = 0;
+	mp_arch_crypto_unlock(lkey);
+	return(1);
+stuck:
+	_reset();
+	_clear();
+	_poison(hw);
+	mp_arch_crypto_unlock(lkey);
+	return(0);
 }
 
-static void _update(_sha_t *hw, int mode, int words, const uint8_t *data, unsigned int size) {
-	unsigned int n;
+/* bytes taken; on a failure the last full block stays pending in hw->block */
+static unsigned int _update(_sha_t *hw, int mode, int words, const uint8_t *data, unsigned int size) {
+	unsigned int n, done = 0;
 
+	if(hw->failed)
+		return(0);
 	while(size) {
 		n = 64 - hw->used;
 		if(n > size)
@@ -117,28 +175,41 @@ static void _update(_sha_t *hw, int mode, int words, const uint8_t *data, unsign
 		hw->bytes += n;
 		data += n;
 		size -= n;
-		if(hw->used == 64)
-			_block(hw, mode, words);
+		done += n;
+		if(hw->used == 64 && !_block(hw, mode, words))
+			return(done);
 	}
+	return(done);
 }
 
-static void _final(_sha_t *hw, int mode, int words, uint8_t *digest, unsigned int len) {
-	uint64_t bits = hw->bytes << 3;
+/* the H registers hold the digest bytes in memory order, so each word is
+ * byte-swapped against the numeric chaining value software keeps */
+static mp_bool_t _export(_sha_t *hw, int words, uint32_t *state, uint64_t *bytes, uint8_t *block, unsigned int *used) {
+	mp_bool_t started = hw->started ? YES : NO;
 	int i;
 
-	hw->block[hw->used++] = 0x80;
-	if(hw->used > 56) {
-		while(hw->used < 64)
-			hw->block[hw->used++] = 0;
-		_block(hw, mode, words);
+	if(started)
+		for(i = 0; i < words; i++)
+			state[i] = __builtin_bswap32(hw->hash[i]);
+	*bytes = hw->bytes;
+	*used = hw->used;
+	memcpy(block, hw->block, hw->used);
+	mp_arch_crypto_wipe(hw, sizeof(*hw));
+	return(started);
+}
+
+static mp_bool_t _init(void *hw, unsigned int size) {
+	unsigned char lkey;
+
+	lkey = mp_arch_crypto_lock();
+	if(_busy_hmac()) {
+		mp_arch_crypto_unlock(lkey);
+		return(NO);
 	}
-	while(hw->used < 56)
-		hw->block[hw->used++] = 0;
-	for(i = 7; i >= 0; i--)
-		hw->block[hw->used++] = (uint8_t)(bits >> (i * 8));
-	_block(hw, mode, words);
-	memcpy(digest, hw->hash, len);
-	memset(hw, 0, sizeof(*hw));
+	_on();
+	mp_arch_crypto_unlock(lkey);
+	memset(hw, 0, size);
+	return(YES);
 }
 
 #ifdef MP_ARCH_SHA1
@@ -146,17 +217,15 @@ static void _final(_sha_t *hw, int mode, int words, uint8_t *digest, unsigned in
 typedef char _sha1_fit[(sizeof(mp_arch_sha1_t) == sizeof(_sha_t)) ? 1 : -1];
 
 mp_bool_t mp_arch_sha1_init(mp_arch_sha1_t *hw) {
-	_on();
-	memset(hw, 0, sizeof(*hw));
-	return(YES);
+	return(_init(hw, sizeof(*hw)));
 }
 
-void mp_arch_sha1_update(mp_arch_sha1_t *hw, const uint8_t *data, unsigned int size) {
-	_update((_sha_t *)hw, _SHA1, 5, data, size);
+unsigned int mp_arch_sha1_update(mp_arch_sha1_t *hw, const uint8_t *data, unsigned int size) {
+	return(_update((_sha_t *)hw, _SHA1, 5, data, size));
 }
 
-void mp_arch_sha1_final(mp_arch_sha1_t *hw, uint8_t digest[20]) {
-	_final((_sha_t *)hw, _SHA1, 5, digest, 20);
+mp_bool_t mp_arch_sha1_export(mp_arch_sha1_t *hw, uint32_t state[5], uint64_t *bytes, uint8_t block[64], unsigned int *used) {
+	return(_export((_sha_t *)hw, 5, state, bytes, block, used));
 }
 
 #endif
@@ -166,17 +235,15 @@ void mp_arch_sha1_final(mp_arch_sha1_t *hw, uint8_t digest[20]) {
 typedef char _sha256_fit[(sizeof(mp_arch_sha256_t) == sizeof(_sha_t)) ? 1 : -1];
 
 mp_bool_t mp_arch_sha256_init(mp_arch_sha256_t *hw) {
-	_on();
-	memset(hw, 0, sizeof(*hw));
-	return(YES);
+	return(_init(hw, sizeof(*hw)));
 }
 
-void mp_arch_sha256_update(mp_arch_sha256_t *hw, const uint8_t *data, unsigned int size) {
-	_update((_sha_t *)hw, _SHA256, 8, data, size);
+unsigned int mp_arch_sha256_update(mp_arch_sha256_t *hw, const uint8_t *data, unsigned int size) {
+	return(_update((_sha_t *)hw, _SHA256, 8, data, size));
 }
 
-void mp_arch_sha256_final(mp_arch_sha256_t *hw, uint8_t digest[32]) {
-	_final((_sha_t *)hw, _SHA256, 8, digest, 32);
+mp_bool_t mp_arch_sha256_export(mp_arch_sha256_t *hw, uint32_t state[8], uint64_t *bytes, uint8_t block[64], unsigned int *used) {
+	return(_export((_sha_t *)hw, 8, state, bytes, block, used));
 }
 
 #endif

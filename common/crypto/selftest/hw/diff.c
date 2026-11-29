@@ -30,13 +30,19 @@
  * take turns on every input. With no accelerator the file registers nothing.
  * mp_crypto_selftest_hw_kernel() is what makes the second pass call mp_clock_level(). */
 
+/* Under MP_CRYPTO_SCA the AES engine is used only when it declares masking;
+ * otherwise the contexts stay on the masked software path. */
+#if defined(MP_ARCH_AES) && (!defined(MP_CRYPTO_SCA) || defined(MP_ARCH_AES_SCA))
+#define _HW_AES 1
+#endif
+
 #if (defined(MP_CRYPTO_SELFTEST_SHA1) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA1) && defined(MP_ARCH_SHA1)) \
 	|| (defined(MP_CRYPTO_SELFTEST_SHA256) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256) && defined(MP_ARCH_SHA256)) \
 	|| (defined(MP_CRYPTO_SELFTEST_SHA384) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA384) && defined(MP_ARCH_SHA384)) \
 	|| (defined(MP_CRYPTO_SELFTEST_SHA512) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA512) && defined(MP_ARCH_SHA512)) \
 	|| (defined(MP_CRYPTO_SELFTEST_BLAKE2S) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S) && defined(MP_ARCH_BLAKE2S)) \
-	|| (defined(MP_CRYPTO_SELFTEST_AES) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_AES) && defined(MP_ARCH_AES)) \
-	|| (defined(MP_CRYPTO_SELFTEST_XTS) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_XTS) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_AES) && defined(MP_ARCH_AES)) \
+	|| (defined(MP_CRYPTO_SELFTEST_AES) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_AES) && defined(_HW_AES)) \
+	|| (defined(MP_CRYPTO_SELFTEST_XTS) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_XTS) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_AES) && defined(_HW_AES)) \
 	|| (defined(MP_CRYPTO_SELFTEST_HMAC) && defined(SUPPORT_COMMON_CRYPTO_MAC_HMAC) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256) && defined(MP_ARCH_HMAC))
 #define _HW_DIFF 1
 #endif
@@ -281,7 +287,7 @@ _HW_ENTRY(mp_crypto_selftest_hw_blake2s, blake2s, mp_crypto_blake2s_t, MP_CRYPTO
 
 #endif
 
-#if defined(MP_CRYPTO_SELFTEST_AES) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_AES) && defined(MP_ARCH_AES)
+#if defined(MP_CRYPTO_SELFTEST_AES) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_AES) && defined(_HW_AES)
 #include <crypto/aes.h>
 
 static void _aes_free(mp_crypto_aes_t *ha, mp_crypto_aes_t *hb, mp_crypto_aes_t *sa, mp_crypto_aes_t *sb, uint8_t *keya, uint8_t *keyb) {
@@ -346,6 +352,16 @@ static mp_bool_t _aes_cases(int full) {
 		if(inlen > 16u)
 			inlen = 16u;
 		off = (i & 1u) ? 1u : 0u;
+		if(inlen != 16u) {
+			memcpy(_scratch + off, p[0], 16);
+			if(mp_crypto_aes_update_block(&ha, _scratch + off, inlen, h[0]) != 0
+				|| mp_crypto_aes_update_block(&hb, _scratch + off, inlen, h[1]) != 0
+				|| mp_crypto_aes_update_block(&sa, _scratch + off, inlen, s[0]) != 0
+				|| mp_crypto_aes_update_block(&sb, _scratch + off, inlen, s[1]) != 0)
+				goto aes_fail;
+			_aes_free(&ha, &hb, &sa, &sb, keya, keyb);
+			continue;
+		}
 		for(n = 0; n < 4u; n += 2u) {
 			memcpy(_scratch + off, p[n], 16);
 			if(mp_crypto_aes_update_block(&ha, _scratch + off, inlen, h[n]) != 16)
@@ -410,7 +426,7 @@ mp_bool_t mp_crypto_selftest_hw_aes(void) {
 
 #endif
 
-#if defined(MP_CRYPTO_SELFTEST_XTS) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_XTS) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_AES) && defined(MP_ARCH_AES)
+#if defined(MP_CRYPTO_SELFTEST_XTS) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_XTS) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_AES) && defined(_HW_AES)
 #include <crypto/xts.h>
 
 static mp_bool_t _xts_open(mp_crypto_xts_t *a, mp_crypto_xts_t *b, const uint8_t *key, unsigned int keylen, int hardware) {
