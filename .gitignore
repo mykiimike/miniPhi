@@ -1,3 +1,5 @@
 config/node_modules/
 config/dist/
 build/
+build-ci-*/
+build-headless/

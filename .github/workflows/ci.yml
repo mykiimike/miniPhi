@@ -1,0 +1,71 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  ESP_GCC: esp-16.1.0_20260609
+  ESP_GCC_VERSION: 16.1.0_20260609
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+jobs:
+  host:
+    name: host tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Layering (no arch code in common, drivers, app)
+        run: |
+          sudo apt-get update && sudo apt-get install -y ripgrep
+          ! rg -n '#\s*if(n?def)?\s.*\b(ESP32|__ESP32__|ESP32CLASSIC|RP2|RP2350|STM32|MSP430)' drivers common app
+          ! rg -n '\b(SIO_|IO_BANK0|PADS_BANK0|RESETS_|CLOCKS_|DWT|SPI0->|CL_[A-Z0-9_]+|cl_(read|write|set|clr|periph|pad_digital))' drivers common app
+      - name: Tests
+        run: node config/test.js
+      - name: Tests under ASan and UBSan
+        run: MP_TEST_SAN=1 node config/test.js
+      - name: Tests with side-channel masking
+        run: MP_TEST_SCA=1 node config/test.js
+      - name: Leakage tests (TVLA)
+        run: node config/tvla.js
+      - name: Side-channel inventory
+        run: node config/scalint.js
+      - name: Secret taint (clang MemorySanitizer)
+        run: node config/cttaint.js
+
+  cross:
+    name: ctlint and firmware
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Toolchains
+        run: |
+          sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+          mkdir -p "$HOME/.local"
+          for t in riscv32-esp-elf xtensa-esp-elf; do
+            curl -sSfL "https://github.com/espressif/crosstool-NG/releases/download/$ESP_GCC/$t-$ESP_GCC_VERSION-x86_64-linux-gnu.tar.xz" | tar -xJ -C "$HOME/.local"
+          done
+          "$HOME/.local/riscv32-esp-elf/bin/riscv32-esp-elf-gcc" --version | head -1
+          "$HOME/.local/xtensa-esp-elf/bin/xtensa-esp32-elf-gcc" --version | head -1
+      - name: Constant-time lint of the compiled crypto
+        run: node config/ctlint.js
+      - name: Firmware matrix
+        env:
+          RISCV_GCC_ROOT: /home/runner/.local/riscv32-esp-elf
+          XTENSA_GCC_ROOT: /home/runner/.local/xtensa-esp-elf
+        run: |
+          (cd config && npm ci --ignore-scripts)
+          node config/ci.js | tee firmware.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: firmware-sizes
+          path: |
+            firmware.txt
+            build-ci-*/ci.log
