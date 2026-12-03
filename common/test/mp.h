@@ -68,9 +68,25 @@ static inline void mp_task_wake(struct mp_task_s *task) {
 	(void)task;
 }
 typedef unsigned char mp_task_lock_t;
-#define mp_task_lock(ceiling) ((mp_task_lock_t)0)
+#define mp_task_lock(ceiling) ((void)(ceiling), (mp_task_lock_t)0)
 #define mp_task_unlock(key)   ((void)(key))
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+/* lock.c reads the caller's priority; no task runs on the host. A kernel
+ * ceiling of 0 would make its unsigned compares always true. */
+#ifndef MP_TASK_PRIORITIES
+#define MP_TASK_PRIORITIES 8
+#endif
+#define MP_TASK_CEILING_KERNEL ((unsigned char)(MP_TASK_PRIORITIES - 1))
+struct mp_task_s {
+	unsigned char priority;
+};
+typedef struct mp_task_s mp_task_t;
+static inline mp_task_t *mp_task_current(void) {
+	return(0);
+}
+#else
 #define MP_TASK_CEILING_KERNEL ((unsigned char)0)
+#endif
 #ifndef MP_CPUS
 #define MP_CPUS 1
 #endif
@@ -125,5 +141,43 @@ struct mp_kernel_s {
 	char *version;
 };
 #endif
+
+/* every host test gets the constant-time helpers and the wipe, as a firmware
+ * does once any module of its build requires CT; ct.c ignores a second include */
+#ifndef SUPPORT_COMMON_CRYPTO_CT
+#define SUPPORT_COMMON_CRYPTO_CT
+#endif
+#include "../crypto/ct/ct.h"
+#include "../crypto/ct/ct.c"
+
+/* and the masking module, empty unless the test is built with MP_CRYPTO_SCA
+ * (MP_TEST_SCA=1). Masks come from /dev/urandom; a test sets
+ * test_mask_entropy_fail to check that a protected operation then fails.
+ * MP_TEST_MASK_FROM_RNG keeps the firmware source, mp_crypto_rng_bytes(). */
+#ifndef SUPPORT_COMMON_CRYPTO_MASK
+#define SUPPORT_COMMON_CRYPTO_MASK
+#endif
+#if defined(MP_CRYPTO_SCA) && !defined(MP_TEST_MASK_FROM_RNG)
+#include <stdio.h>
+static int test_mask_entropy_fail;
+static inline int test_mask_entropy(void *out, size_t len) {
+	FILE *f;
+	size_t n;
+
+	if(test_mask_entropy_fail)
+		return(0);
+	f = fopen("/dev/urandom", "rb");
+	if(!f)
+		return(0);
+	n = fread(out, 1, len, f);
+	fclose(f);
+	return(n == len);
+}
+#define MP_CRYPTO_MASK_ENTROPY test_mask_entropy
+#endif
+#include "../crypto/mask/mask.h"
+#include "../crypto/mask/mask.c"
+#include "../crypto/mask/keccak.c"
+#include "../crypto/mask/sha2.c"
 
 #endif
