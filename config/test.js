@@ -12,11 +12,19 @@ const include = [
 	"-I" + path.join(root, "common", "test"),
 	"-I" + path.join(root, "common"),
 ]
-/* MP_TEST_SAN=1 adds ASan and UBSan. The default command line is unchanged. */
+/* MP_TEST_SAN=1 adds ASan and UBSan. MP_TEST_SCA=1 builds every test with
+ * MP_CRYPTO_SCA, the masked paths. MP_TEST_CFLAGS adds flags split on spaces
+ * (-DMP_CRYPTO_SCA_ENCAPS=1). The default command line is unchanged.
+ * Arguments keep the tests whose path contains one of them. */
 const san = process.env.MP_TEST_SAN === "1"
+const sca = process.env.MP_TEST_SCA === "1"
+const only = process.argv.slice(2)
 const cflags = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pthread", ...include]
 if (san)
 	cflags.push("-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g")
+if (sca)
+	cflags.push("-DMP_CRYPTO_SCA=1")
+cflags.push(...(process.env.MP_TEST_CFLAGS || "").split(" ").filter(Boolean))
 const runEnv = { ...process.env }
 if (san) {
 	runEnv.UBSAN_OPTIONS = runEnv.UBSAN_OPTIONS
@@ -48,6 +56,8 @@ let failed = 0
 
 for (const record of records) {
 	for (const rel of record.data.tests || []) {
+		if (only.length && !only.some((part) => rel.includes(part)))
+			continue
 		ran++
 		const src = path.join(root, rel)
 		const out = path.join(os.tmpdir(), "miniphi-" + path.basename(rel, ".c") + "-" + process.pid)
