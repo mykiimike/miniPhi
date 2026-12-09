@@ -32,6 +32,7 @@
  * The registry is a list on the kernel. The transport tokenises, then
  * mp_command_call parses each token against the command's tables and
  * runs the callback in the context the transport still holds.
+ * The callback fills a reply in buffers the caller owns.
  */
 
 static int _mp_command_same(const char *a, const char *b) {
@@ -136,10 +137,26 @@ static int _mp_command_n(mp_kernel_t *kernel) {
 	return(n);
 }
 
+static mp_ret_t _mp_command_help(mp_kernel_t *kernel, mp_command_ctx_t *ctx,
+	const mp_command_value_t *params, int paramCount,
+	const mp_command_value_t *options, int optionCount,
+	mp_command_reply_t *reply, void *user);
+
+static const mp_command_param_t _mp_command_help_params[] = {
+	{ "command", "Command", "a command to describe", MP_COMMAND_ARG_STRING, 0, 0, NULL, NULL, YES },
+	{ NULL }
+};
+
+static mp_command_t _mp_command_help_cmd;
+
 void mp_commander_init(mp_kernel_t *kernel) {
 	if(!kernel)
 		return;
 	mp_list_init(&kernel->commands);
+	memset(&_mp_command_help_cmd, 0, sizeof(_mp_command_help_cmd));
+	mp_command_register(kernel, &_mp_command_help_cmd, "CORE", "help",
+		"Commands and their arguments", NULL,
+		_mp_command_help_params, NULL, _mp_command_help, NULL);
 }
 
 void mp_commander_fini(mp_kernel_t *kernel) {
@@ -427,20 +444,6 @@ static int _mp_command_option_index(const mp_command_param_t *options, const cha
 	return(-1);
 }
 
-static void _mp_command_say(char *out, int cap, const char *text) {
-	int n = 0;
-
-	if(!out || cap <= 0)
-		return;
-	if(!text)
-		text = "";
-	while(text[n] && n < cap - 1) {
-		out[n] = text[n];
-		n++;
-	}
-	out[n] = 0;
-}
-
 static void _mp_command_clear(mp_command_value_t *values, int count) {
 	int i;
 
@@ -452,7 +455,7 @@ static void _mp_command_clear(mp_command_value_t *values, int count) {
 
 mp_ret_t mp_command_call(mp_kernel_t *kernel, mp_command_ctx_t *ctx,
 	const char *name, int argc, const char *const *argv,
-	char *out, int outCap) {
+	mp_command_reply_t *reply) {
 	mp_command_t *cmd;
 	mp_command_value_t params[MP_COMMANDER_ARGS];
 	mp_command_value_t options[MP_COMMANDER_ARGS];
@@ -461,6 +464,15 @@ mp_ret_t mp_command_call(mp_kernel_t *kernel, mp_command_ctx_t *ctx,
 	int positional = 0;
 	int i;
 	const char *reason = NULL;
+
+	if(!reply)
+		return(FALSE);
+	reply->ok = NO;
+	reply->truncated = NO;
+	reply->error = NULL;
+	reply->textLen = 0;
+	reply->count = 0;
+	reply->row = 0;
 
 	if(!kernel || !name || !name[0] || argc < 0 || (argc > 0 && !argv))
 		reason = "bad args";
@@ -472,7 +484,7 @@ mp_ret_t mp_command_call(mp_kernel_t *kernel, mp_command_ctx_t *ctx,
 			reason = "unknown";
 	}
 	if(reason) {
-		_mp_command_say(out, outCap, reason);
+		reply->error = reason;
 		return(FALSE);
 	}
 
@@ -538,17 +550,23 @@ mp_ret_t mp_command_call(mp_kernel_t *kernel, mp_command_ctx_t *ctx,
 		}
 	}
 	if(reason) {
-		_mp_command_say(out, outCap, reason);
+		reply->error = reason;
 		return(FALSE);
 	}
 	if(cmd->fn(kernel, ctx,
 		paramCount ? params : NULL, paramCount,
 		optionCount ? options : NULL, optionCount,
-		cmd->user) == FALSE) {
-		_mp_command_say(out, outCap, "refused");
+		reply, cmd->user) == FALSE) {
+		reply->ok = NO;
+		if(!reply->error)
+			reply->error = "refused";
 		return(FALSE);
 	}
-	_mp_command_say(out, outCap, "");
+	if(reply->error) {
+		reply->ok = NO;
+		return(FALSE);
+	}
+	reply->ok = YES;
 	return(TRUE);
 }
 
@@ -700,6 +718,332 @@ int mp_command_value_text(const mp_command_param_t *param, const mp_command_valu
 		return(0);
 	}
 	return(0);
+}
+
+static int _mp_command_reply_span(const mp_command_reply_t *reply, int row) {
+	int n = 0;
+	int i;
+
+	if(!reply->field || row < 0 || row > 255)
+		return(0);
+	for(i = 0; i < reply->count; i++)
+		if(reply->field[i].row == (unsigned char)row)
+			n++;
+	return(n);
+}
+
+void mp_command_reply_init(mp_command_reply_t *reply, mp_command_field_t *field, int cap, char *text, int textCap) {
+	if(!reply)
+		return;
+	reply->ok = NO;
+	reply->truncated = NO;
+	reply->error = NULL;
+	reply->text = text;
+	reply->textCap = textCap > 0 ? textCap : 0;
+	reply->textLen = 0;
+	reply->field = field;
+	reply->cap = cap > 0 ? cap : 0;
+	reply->count = 0;
+	reply->row = 0;
+}
+
+static mp_ret_t _mp_command_reply_add(mp_command_reply_t *reply, const char *name,
+	const char *unit, mp_command_arg_t arg, int on, long integer, float number,
+	const char *value) {
+	int used;
+	int i;
+	mp_command_field_t *slot;
+
+	if(!reply)
+		return(FALSE);
+	if(!_mp_command_name_ok(name))
+		return(FALSE);
+	if(reply->row < 0 || reply->row > 255)
+		return(FALSE);
+	used = _mp_command_reply_span(reply, reply->row);
+	if(reply->row > 0) {
+		int width;
+
+		width = _mp_command_reply_span(reply, 0);
+		if(used >= width || !reply->field)
+			return(FALSE);
+		if(reply->field[used].arg != arg || !_mp_command_same(reply->field[used].name, name))
+			return(FALSE);
+	}
+	if(reply->field) {
+		for(i = 0; i < reply->count; i++) {
+			if(reply->field[i].row != (unsigned char)reply->row)
+				continue;
+			if(_mp_command_same(reply->field[i].name, name))
+				return(FALSE);
+		}
+	}
+	if(!reply->field || reply->count >= reply->cap) {
+		reply->truncated = YES;
+		return(FALSE);
+	}
+	if(arg == MP_COMMAND_ARG_STRING) {
+		int n;
+
+		if(!value)
+			value = "";
+		n = 0;
+		while(value[n])
+			n++;
+		/* textAt is an unsigned short, so the offset has to fit in 16 bits. */
+		if(!reply->text || reply->textLen < 0 || reply->textLen > 65535 ||
+			reply->textCap <= reply->textLen || reply->textCap - reply->textLen <= n) {
+			reply->truncated = YES;
+			return(FALSE);
+		}
+		slot = &reply->field[reply->count];
+		slot->name = name;
+		slot->unit = unit;
+		slot->arg = arg;
+		slot->row = (unsigned char)reply->row;
+		slot->as.textAt = (unsigned short)reply->textLen;
+		for(i = 0; i < n; i++)
+			reply->text[reply->textLen + i] = value[i];
+		reply->text[reply->textLen + n] = 0;
+		reply->textLen += n + 1;
+		reply->count++;
+		return(TRUE);
+	}
+	slot = &reply->field[reply->count];
+	slot->name = name;
+	slot->unit = unit;
+	slot->arg = arg;
+	slot->row = (unsigned char)reply->row;
+	if(arg == MP_COMMAND_ARG_BOOL)
+		slot->as.on = on;
+	else if(arg == MP_COMMAND_ARG_INT)
+		slot->as.integer = integer;
+	else
+		slot->as.number = number;
+	reply->count++;
+	return(TRUE);
+}
+
+mp_ret_t mp_command_reply_bool(mp_command_reply_t *reply, const char *name, const char *unit, int on) {
+	return(_mp_command_reply_add(reply, name, unit, MP_COMMAND_ARG_BOOL, on, 0, 0.0f, NULL));
+}
+
+mp_ret_t mp_command_reply_int(mp_command_reply_t *reply, const char *name, const char *unit, long value) {
+	return(_mp_command_reply_add(reply, name, unit, MP_COMMAND_ARG_INT, 0, value, 0.0f, NULL));
+}
+
+mp_ret_t mp_command_reply_float(mp_command_reply_t *reply, const char *name, const char *unit, float value) {
+	return(_mp_command_reply_add(reply, name, unit, MP_COMMAND_ARG_FLOAT, 0, 0, value, NULL));
+}
+
+mp_ret_t mp_command_reply_text(mp_command_reply_t *reply, const char *name, const char *unit, const char *value) {
+	return(_mp_command_reply_add(reply, name, unit, MP_COMMAND_ARG_STRING, 0, 0, 0.0f, value));
+}
+
+mp_ret_t mp_command_reply_row(mp_command_reply_t *reply) {
+	int have;
+
+	if(!reply || reply->row < 0)
+		return(FALSE);
+	have = _mp_command_reply_span(reply, reply->row);
+	if(have == 0)
+		return(FALSE);
+	if(reply->row > 0) {
+		int width;
+
+		width = _mp_command_reply_span(reply, 0);
+		if(have < width)
+			return(FALSE);
+	}
+	/* field.row is one byte, and a full table cannot start another row. */
+	if(!reply->field || reply->count >= reply->cap || reply->row >= 255) {
+		reply->truncated = YES;
+		return(FALSE);
+	}
+	reply->row++;
+	return(TRUE);
+}
+
+mp_ret_t mp_command_reply_fail(mp_command_reply_t *reply, const char *reason) {
+	int n;
+	int room;
+	int keep;
+	int i;
+
+	if(!reply)
+		return(FALSE);
+	if(!reason)
+		reason = "";
+	n = 0;
+	while(reason[n])
+		n++;
+	if(!reply->text || reply->textLen < 0 || reply->textCap <= reply->textLen)
+		room = 0;
+	else
+		room = reply->textCap - reply->textLen;
+	if(room <= 0) {
+		reply->error = "truncated";
+		reply->truncated = YES;
+		return(FALSE);
+	}
+	keep = n;
+	if(keep > room - 1)
+		keep = room - 1;
+	for(i = 0; i < keep; i++)
+		reply->text[reply->textLen + i] = reason[i];
+	reply->text[reply->textLen + keep] = 0;
+	reply->error = reply->text + reply->textLen;
+	reply->textLen += keep + 1;
+	return(FALSE);
+}
+
+int mp_command_reply_count(const mp_command_reply_t *reply) {
+	if(!reply)
+		return(0);
+	return(reply->count);
+}
+
+int mp_command_reply_rows(const mp_command_reply_t *reply) {
+	if(!reply || reply->count <= 0 || !reply->field)
+		return(0);
+	return((int)reply->field[reply->count - 1].row + 1);
+}
+
+const mp_command_field_t *mp_command_reply_field(const mp_command_reply_t *reply, int index) {
+	if(!reply || !reply->field || index < 0 || index >= reply->count)
+		return(NULL);
+	return(&reply->field[index]);
+}
+
+const char *mp_command_reply_string(const mp_command_reply_t *reply, const mp_command_field_t *field) {
+	if(!reply || !field || field->arg != MP_COMMAND_ARG_STRING)
+		return(NULL);
+	if(!reply->text || reply->textLen <= (int)field->as.textAt)
+		return(NULL);
+	return(reply->text + field->as.textAt);
+}
+
+int mp_command_reply_value_text(const mp_command_reply_t *reply, const mp_command_field_t *field, char *dst, int cap) {
+	if(dst && cap > 0)
+		dst[0] = 0;
+	if(!reply || !field)
+		return(0);
+	if(field->arg == MP_COMMAND_ARG_BOOL)
+		return(_mp_command_out(dst, cap, field->as.on ? "1" : "0"));
+	if(field->arg == MP_COMMAND_ARG_INT)
+		return(_mp_command_int_text(dst, cap, field->as.integer));
+	if(field->arg == MP_COMMAND_ARG_FLOAT)
+		return(_mp_command_float_text(dst, cap, field->as.number));
+	if(field->arg == MP_COMMAND_ARG_STRING)
+		return(_mp_command_out(dst, cap, mp_command_reply_string(reply, field)));
+	return(0);
+}
+
+static const char *_mp_command_kind(mp_command_arg_t arg) {
+	if(arg == MP_COMMAND_ARG_NONE)
+		return("flag");
+	if(arg == MP_COMMAND_ARG_BOOL)
+		return("bool");
+	if(arg == MP_COMMAND_ARG_INT)
+		return("int");
+	if(arg == MP_COMMAND_ARG_FLOAT)
+		return("float");
+	if(arg == MP_COMMAND_ARG_STRING)
+		return("string");
+	if(arg == MP_COMMAND_ARG_SELECT)
+		return("select");
+	return("");
+}
+
+static mp_ret_t _mp_command_help_slot(mp_command_reply_t *reply, const mp_command_param_t *slot, int option) {
+	int required;
+
+	required = 0;
+	if(!option && !slot->optional)
+		required = 1;
+	if(mp_command_reply_text(reply, "name", NULL, slot->name) == FALSE)
+		return(FALSE);
+	if(mp_command_reply_text(reply, "kind", NULL, _mp_command_kind(slot->arg)) == FALSE)
+		return(FALSE);
+	if(mp_command_reply_bool(reply, "option", NULL, option) == FALSE)
+		return(FALSE);
+	if(mp_command_reply_bool(reply, "required", NULL, required) == FALSE)
+		return(FALSE);
+	if(mp_command_reply_text(reply, "unit", NULL, slot->unit) == FALSE)
+		return(FALSE);
+	if(mp_command_reply_text(reply, "help", NULL, slot->help) == FALSE)
+		return(FALSE);
+	return(TRUE);
+}
+
+static mp_ret_t _mp_command_help_one(mp_command_reply_t *reply, mp_command_t *cmd) {
+	int pass;
+	int opened;
+
+	opened = 0;
+	for(pass = 0; pass < 2; pass++) {
+		const mp_command_param_t *table;
+		int option;
+		int n;
+
+		option = pass == 1;
+		table = option ? cmd->options : cmd->params;
+		if(!table)
+			continue;
+		for(n = 0; table[n].name; n++) {
+			if(opened && mp_command_reply_row(reply) == FALSE)
+				return(TRUE);
+			if(_mp_command_help_slot(reply, &table[n], option) == FALSE)
+				return(TRUE);
+			opened = 1;
+		}
+	}
+	return(TRUE);
+}
+
+static mp_ret_t _mp_command_help_list(mp_kernel_t *kernel, mp_command_reply_t *reply) {
+	int i;
+	int opened;
+
+	opened = 0;
+	for(i = 0; ; i++) {
+		mp_command_t *cmd;
+
+		cmd = mp_command_at(kernel, i);
+		if(!cmd)
+			break;
+		if(opened && mp_command_reply_row(reply) == FALSE)
+			return(TRUE);
+		if(mp_command_reply_text(reply, "name", NULL, cmd->name) == FALSE)
+			return(TRUE);
+		if(mp_command_reply_text(reply, "module", NULL, cmd->module) == FALSE)
+			return(TRUE);
+		if(mp_command_reply_text(reply, "label", NULL, cmd->label) == FALSE)
+			return(TRUE);
+		opened = 1;
+	}
+	return(TRUE);
+}
+
+static mp_ret_t _mp_command_help(mp_kernel_t *kernel, mp_command_ctx_t *ctx,
+	const mp_command_value_t *params, int paramCount,
+	const mp_command_value_t *options, int optionCount,
+	mp_command_reply_t *reply, void *user) {
+	mp_command_t *cmd;
+
+	(void)ctx;
+	(void)options;
+	(void)optionCount;
+	(void)user;
+	if(!reply)
+		return(FALSE);
+	if(params && paramCount > 0 && params[0].present) {
+		cmd = mp_command_find(kernel, params[0].as.string);
+		if(!cmd)
+			return(mp_command_reply_fail(reply, "unknown"));
+		return(_mp_command_help_one(reply, cmd));
+	}
+	return(_mp_command_help_list(kernel, reply));
 }
 
 #endif
