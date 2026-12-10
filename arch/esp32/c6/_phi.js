@@ -16,7 +16,7 @@ export const phi = {
 	vendor: "Espressif",
 	label: "ESP32-C6",
 	tested: true,
-	description: "The PLL stays up so the USB console does not drop. SHA-1, SHA-256, AES-128 and AES-256 run on the accelerators. The HSM reads the hardware RNG; HMAC-DRBG conditions it. A fuse slot is checked before HMAC upstream, RSA_DS or XTS uses it. The radio is the ESP32_RF accelerator; calibration lives in this series, and this series owns the modem clock sequence. Boot leaves the radio stopped. mac.c keeps that PHY face and leaves the MAC block off until it is brought up. Tasks are preemptive on one stack: the FROM_CPU line sits under the tick.",
+	description: "The PLL stays up so the USB console does not drop. SHA-1, SHA-256, AES-128 and AES-256 run on the accelerators. The HSM refuses the LP RNG: boot leaves the radio stopped, and this port has no SAR ADC entropy sequence, so the data register is not a source. A fuse slot is checked before HMAC upstream, RSA_DS or XTS uses it. The radio is the ESP32_RF accelerator; calibration lives in this series, and this series owns the modem clock sequence. Boot leaves the radio stopped. mac.c keeps that PHY face and leaves the MAC block off until it is brought up. Tasks are preemptive on one stack: the FROM_CPU line sits under the tick.",
 	schedulers: ["0", "1", "2"],
 	scheduler: "2",
 	/* FROM_CPU sits under the tick. */
@@ -27,7 +27,7 @@ export const phi = {
 		AES: { sources: ["../crypto/cipher/aes.c"], headers: ["../crypto/cipher/aes.h"] },
 		HSM: { sources: ["../crypto/rng/hsm.c"], headers: [] },
 		FUSE: { sources: ["../crypto/fuse/fuse.c"], headers: [] },
-		HMAC: { sources: ["../crypto/mac/hmac.c"], headers: [] },
+		HMAC: { sources: ["../crypto/mac/hmac.c"], headers: ["../crypto/mac/hmac.h"] },
 		RSA: { sources: ["../crypto/sign/ds.c"], headers: [] },
 		XTS: { sources: ["../crypto/cipher/xts.c"], headers: [] },
 		ESP32_RF: { sources: [

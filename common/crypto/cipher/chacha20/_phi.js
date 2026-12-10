@@ -4,14 +4,19 @@ export const phi = {
 	label: "ChaCha20",
 	group: ["crypto", "cipher"],
 	pqc: false,
-	description: "ChaCha20 stream cipher (RFC 8439), 256-bit key, 96-bit nonce, 20 rounds ARX. No table and no S-box: every step is adds, rotates and xors on 32-bit words, so it is constant time by construction, including the key schedule (there is none). The keystream is buffered so any length can be XORed through mp_crypto_chacha20_update_block(). The caller owns the context, so nothing is allocated.",
+	description: "ChaCha20 stream cipher (RFC 8439), 256-bit key, 96-bit nonce, 20 rounds ARX. No table and no S-box: every step is adds, rotates and xors on 32-bit words, so it is constant time by construction, including the key schedule (there is none). The keystream is buffered so any length can be XORed through mp_crypto_chacha20_update_block(). The caller owns the context, so nothing is allocated. With MP_CRYPTO_SCA the key is stored as two Boolean shares and refreshed on every update. The 16-word state stays shared through all 20 rounds: each addition is a masked Kogge-Stone adder, and rotates and xors run share by share. Counter, nonce and constants are public. The keystream is recombined only as it is xored into the caller's buffer. init and update fail when the mask generator has no entropy, and they do not fall back to the plain cipher. A block is roughly 350 times a plain block.",
 	specs: {
 		standard: ["RFC 8439"],
 		security: "256 bit",
 		lengths: { key: "32", nonce: "12", block: "64" },
 		random: "nonce",
 	},
+	sca: {
+		status: "masked",
+		note: "Key words and the 16-word state are Boolean shares through all 20 rounds. Each 32-bit addition is mp_crypto_mask_add; xor and rotations run share by share. Counter, nonce and constants enter as (word, 0). The key is stored as shares and refreshed on every update and on every block. The keystream is recombined only in the xor that writes the caller's buffer.",
+	},
 	define: "SUPPORT_COMMON_CRYPTO_CIPHER_CHACHA20",
+	requires: ["CT", "MASK"],
 	sources: ["chacha20.c"],
 	headers: ["chacha20.h"],
 	headerDir: "crypto",
@@ -28,4 +33,6 @@ export const phi = {
 		},
 	],
 	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: {},
 }

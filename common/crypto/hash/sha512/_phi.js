@@ -11,9 +11,12 @@ export const phi = {
 		lengths: { digest: "64", block: "128" },
 		random: "none",
 	},
+	sca: { status: "none", note: "public input; keyed uses are HMAC and the masked SHA-512 of MASK" },
 	define: "SUPPORT_COMMON_CRYPTO_HASH_SHA512",
+	requires: ["CT"],
 	sources: ["sha512.c"],
 	headers: ["sha512.h"],
 	headerDir: "crypto",
 	tests: ["test/vec.c"],
+	ctlint: {},
 }

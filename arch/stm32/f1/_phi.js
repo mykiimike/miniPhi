@@ -46,6 +46,8 @@ export const phi = {
 	description: "Stop is woken by the RTC on the LSE crystal. Debug is JTAG or SWD. Tasks are preemptive on one stack: PendSV sits under SysTick.",
 	schedulers: ["0", "1", "2"],
 	scheduler: "2",
+	/* UMULL and SMULL end early on small operands: 3 to 5 cycles on the Cortex-M3 */
+	mulVartime: true,
 	specs: {
 		core: "Cortex-M3",
 		clock: "72 MHz",

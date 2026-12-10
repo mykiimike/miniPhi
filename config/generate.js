@@ -120,6 +120,9 @@ function autoconf(analysis, selection) {
 		lines.push("#ifndef MP_ARCH_TASK_SHARE")
 		lines.push("#define MP_ARCH_TASK_SHARE " + (analysis.archCaps.taskShare ? 1 : 0))
 		lines.push("#endif")
+		lines.push("#ifndef MP_ARCH_MUL_VARTIME")
+		lines.push("#define MP_ARCH_MUL_VARTIME " + (analysis.archCaps.mulVartime ? 1 : 0))
+		lines.push("#endif")
 		lines.push("")
 	}
 	for (const setting of analysis.settings.filter((item) => item.emit === "header")) {
@@ -249,8 +252,9 @@ export function buildFiles(analysis, selection) {
 	}
 }
 
-export function writeBuild(root, analysis, files) {
-	const buildDir = path.join(root, "build")
+/** out is a direct child of root: the Makefile reaches the sources as ROOT := .. */
+export function writeBuild(root, analysis, files, out = "build") {
+	const buildDir = path.join(root, out)
 	fs.rmSync(path.join(buildDir, "include"), { recursive: true, force: true })
 	for (const [name, content] of Object.entries(files)) {
 		const file = path.join(buildDir, name)
@@ -262,7 +266,7 @@ export function writeBuild(root, analysis, files) {
 		fs.mkdirSync(path.dirname(link), { recursive: true })
 		fs.symlinkSync(path.relative(path.dirname(link), path.join(root, header.target)), link)
 	}
-	return [...Object.keys(files).map((name) => "build/" + name), "build/include/ (" + analysis.headers.length + " headers linked)"]
+	return [...Object.keys(files).map((name) => out + "/" + name), out + "/include/ (" + analysis.headers.length + " headers linked)"]
 }
 
 export function boardSource(dir, vendor, label, selection) {

@@ -4,13 +4,17 @@ export const phi = {
 	label: "HSM",
 	group: ["crypto", "rng"],
 	pqc: false,
-	description: "Hardware entropy for a DRBG. The module is built only when the series or the MCU declares an HSM accelerator. mp_crypto_hsm_entropy() fills a buffer from that block. Drawing application random bytes goes through mp_crypto_rng_bytes().",
+	description: "Hardware entropy for a DRBG. The module is built only when the series or the MCU declares an HSM accelerator. mp_crypto_hsm_entropy() fills a buffer from that block and runs the SP 800-90B section 4.4 health tests on every byte, assuming at least one bit of min-entropy per byte: the repetition count test (cutoff 21) and the adaptive proportion test (window 512, cutoff 311), alpha = 2^-20. The first read also runs them on 1024 discarded start-up bytes. A read that fails a test is refused; three failed reads in a row latch the source off until reset. The tests are branch-free. They detect a stuck or heavily biased block; they do not prove the block is a true random source. Drawing application random bytes goes through mp_crypto_rng_bytes().",
 	specs: {
 		random: "none",
 	},
 	needsAccelerator: true,
+	sca: { status: "none", note: "hardware entropy source" },
 	define: "SUPPORT_COMMON_CRYPTO_RNG_HSM",
+	requires: ["CT"],
 	sources: ["hsm.c"],
 	headers: ["hsm.h"],
 	headerDir: "crypto",
+	tests: ["test/health.c"],
+	ctlint: {},
 }

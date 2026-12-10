@@ -4,7 +4,7 @@ export const phi = {
 	label: "ChaCha20-Poly1305",
 	group: ["crypto", "mode"],
 	pqc: false,
-	description: "ChaCha20-Poly1305 AEAD (RFC 8439), one-shot: 256-bit key, 96-bit nonce, 16-byte tag. The one-time Poly1305 key is the first 32 bytes of the ChaCha20 block 0 keystream, the message is encrypted from block 1, and the tag is Poly1305 over aad || pad || ct || pad || le64(aad) || le64(ct). The tag is verified before any plaintext is released. Constant time: the tag compare reads every byte. The caller owns the buffers, so nothing is allocated.",
+	description: "ChaCha20-Poly1305 AEAD (RFC 8439), one-shot: 256-bit key, 96-bit nonce, 16-byte tag. A (key, nonce) pair must never be repeated; the caller supplies the nonce. The one-time Poly1305 key is the first 32 bytes of the ChaCha20 block 0 keystream, the message is encrypted from block 1, and the tag is Poly1305 over aad || pad || ct || pad || le64(aad) || le64(ct). Plaintext above (2^32-1)*64 bytes is refused. The tag is verified before any plaintext is released. The compare reads every tag byte. The caller owns the buffers, so nothing is allocated. With MP_CRYPTO_SCA the long-term key is used only through masked ChaCha20. Block 0 is recombined into the one-time Poly1305 key because that key is used once; Poly1305 stays unmasked. The tag is public. Encrypt and decrypt fail when the cipher has no entropy. The cost is the masked ChaCha20 blocks, one for the one-time key and one per 64 bytes of message.",
 	specs: {
 		standard: ["RFC 8439"],
 		security: "256 bit",
@@ -12,11 +12,15 @@ export const phi = {
 		random: "nonce",
 		failure: "abort",
 	},
+	sca: {
+		status: "masked",
+		note: "The long-term key stays in ChaCha20 Boolean shares through every block, refreshed on each call. Block 0 is recombined into the one-time Poly1305 key because that key is used once; Poly1305 itself is unmasked. The tag is public.",
+	},
 	define: "SUPPORT_COMMON_CRYPTO_MODE_CHACHA20_POLY1305",
 	sources: ["chacha20_poly1305.c"],
 	headers: ["chacha20_poly1305.h"],
 	headerDir: "crypto",
-	requires: ["CHACHA20", "POLY1305", "MAC"],
+	requires: ["CHACHA20", "POLY1305", "CT", "MASK"],
 	settings: [
 		{
 			name: "MP_CRYPTO_CHACHA20_POLY1305_RAM",
@@ -30,4 +34,6 @@ export const phi = {
 		},
 	],
 	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: {},
 }

@@ -114,6 +114,9 @@
 	#if defined(MP_CRYPTO_SELFTEST_MLKEM) && defined(SUPPORT_COMMON_CRYPTO_KEM_MLKEM)
 		mp_bool_t mp_crypto_selftest_mlkem(void);
 	#endif
+	#if defined(MP_CRYPTO_SELFTEST_FRODO) && defined(SUPPORT_COMMON_CRYPTO_KEM_FRODO)
+		mp_bool_t mp_crypto_selftest_frodo(void);
+	#endif
 	#if defined(MP_CRYPTO_SELFTEST_HQC) && defined(SUPPORT_COMMON_CRYPTO_KEM_HQC)
 		mp_bool_t mp_crypto_selftest_hqc(void);
 	#endif

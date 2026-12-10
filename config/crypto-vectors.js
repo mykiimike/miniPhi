@@ -10,10 +10,6 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const wyp = process.argv[2] || "/tmp/wycheproof"
-const commit = execFileSync("git", ["-C", wyp, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()
-const dir = path.join(wyp, "testvectors_v1")
-
 const gpl = `/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
  * miniPhi - RTOS                                                          *
  * Copyright (C) 2026  Michael VERGOZ                                      *
@@ -34,6 +30,13 @@ const gpl = `/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * 
  *                                                                         *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 `
+if (process.argv.includes("--frodo")) {
+	frodoAll()
+	process.exit(0)
+}
+const wyp = process.argv[2] || "/tmp/wycheproof"
+const commit = execFileSync("git", ["-C", wyp, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()
+const dir = path.join(wyp, "testvectors_v1")
 
 function load(name) {
 	return JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"))
@@ -680,6 +683,7 @@ const wraps = {
 	"x25519.h": "kem/x25519/x25519.h",
 	"x448.h": "kem/x448/x448.h",
 	"mlkem.h": "kem/mlkem/mlkem.h",
+	"frodo.h": "kem/frodo/frodo.h",
 	"hqc.h": "kem/hqc/hqc.h",
 	"rsakem.h": "kem/rsa/rsakem.h",
 	"kem.h": "kem/kem.h",
@@ -926,6 +930,40 @@ mlkemSelf(512)
 mlkemSelf(768)
 mlkemSelf(1024)
 
+function frodoSelf(level, prg, variant) {
+	const aes = prg === "AES"
+	const tag = (variant === "EFRODO" ? "efrodo" : "frodo") + level + prg.toLowerCase()
+	selftest(tag + ".c", `#include <stdio.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <string.h>
+#define SUPPORT_COMMON_CRYPTO_HASH_SHAKE
+#define SUPPORT_COMMON_CRYPTO_LOCK
+#define SUPPORT_COMMON_CRYPTO_KEM_FRODO
+#define MP_CRYPTO_FRODO_LEVEL ${level}
+#define MP_CRYPTO_FRODO_PRG ${prg}
+#define MP_CRYPTO_FRODO_VARIANT ${variant}
+${aes ? `#define SUPPORT_COMMON_CRYPTO_CIPHER_AES
+#define MP_CRYPTO_AES_BITS 128
+` : ""}#define SUPPORT_COMMON_CRYPTO_SELFTEST
+#define MP_CRYPTO_SELFTEST_FRODO
+#include <mp.h>
+#include <crypto/shake.h>
+#include <crypto/lock.h>
+#include <crypto/frodo.h>
+#include <crypto/selftest.h>
+#include "../../hash/shake/shake.c"
+#include "../../lock/lock.c"
+${aes ? `#include "../../cipher/aes/aes.c"
+` : ""}#include "../../kem/frodo/frodo.c"
+#include "../kem/frodo.c"
+${runner("mp_crypto_selftest_frodo", tag)}`)
+}
+for (const variant of ["FRODO", "EFRODO"])
+	for (const level of [640, 976, 1344])
+		for (const prg of ["SHAKE", "AES"])
+			frodoSelf(level, prg, variant)
+
 selftest("hqc.c", `#include <stdio.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -1047,6 +1085,12 @@ const selftests = [
 	"test/sha1.c", "test/sha256.c", "test/sha384.c", "test/sha512.c",
 	"test/blake2s.c", "test/shake.c", "test/hmac.c", "test/hkdf.c", "test/poly1305.c",
 	"test/mlkem512.c", "test/mlkem768.c", "test/mlkem1024.c",
+	"test/frodo640shake.c", "test/frodo640aes.c",
+	"test/frodo976shake.c", "test/frodo976aes.c",
+	"test/frodo1344shake.c", "test/frodo1344aes.c",
+	"test/efrodo640shake.c", "test/efrodo640aes.c",
+	"test/efrodo976shake.c", "test/efrodo976aes.c",
+	"test/efrodo1344shake.c", "test/efrodo1344aes.c",
 	"test/hqc.c", "test/x25519.c", "test/x448.c", "test/rsakem.c",
 ]
 const phi = path.join(root, "common/crypto/selftest/_phi.js")
@@ -1062,3 +1106,224 @@ fs.writeFileSync(phi, phiText)
 
 for (const row of summary)
 	console.log(row.file + " " + row.n + " valid " + row.valid + " invalid " + row.invalid + " acceptable " + row.acceptable + " refuse " + row.refuse)
+
+if (fs.existsSync("/tmp/PQCrypto-LWEKE/FrodoKEM/KAT"))
+	frodoAll()
+
+function nistDrbg(seed48) {
+	let key = Buffer.alloc(32)
+	let v = Buffer.alloc(16)
+	function inc(buf) {
+		for (let j = 15; j >= 0; j--) {
+			if (buf[j] === 0xff)
+				buf[j] = 0
+			else {
+				buf[j]++
+				break
+			}
+		}
+	}
+	function block() {
+		const c = crypto.createCipheriv("aes-256-ecb", key, null)
+		c.setAutoPadding(false)
+		return Buffer.concat([c.update(v), c.final()])
+	}
+	function update(provided) {
+		const parts = []
+		for (let i = 0; i < 3; i++) {
+			inc(v)
+			parts.push(block())
+		}
+		const temp = Buffer.concat(parts)
+		if (provided)
+			for (let i = 0; i < 48; i++)
+				temp[i] ^= provided[i]
+		key = Buffer.from(temp.subarray(0, 32))
+		v = Buffer.from(temp.subarray(32, 48))
+	}
+	update(Buffer.from(seed48))
+	return {
+		bytes(n) {
+			const parts = []
+			let left = n
+			while (left > 0) {
+				inc(v)
+				const b = block()
+				const take = Math.min(left, 16)
+				parts.push(b.subarray(0, take))
+				left -= take
+			}
+			update(null)
+			return Buffer.concat(parts)
+		},
+	}
+}
+
+function frodoLens(level, variant) {
+	const ss = level === 640 ? 16 : level === 976 ? 24 : 32
+	const logq = level === 640 ? 15 : 16
+	const B = level === 640 ? 2 : level === 976 ? 3 : 4
+	const n = level
+	const salted = variant === "FRODO"
+	const seedSE = salted ? 2 * ss : ss
+	const salt = salted ? 2 * ss : 0
+	const mu = B * 8
+	const c1 = logq * n
+	const c2 = logq * 8
+	return {
+		ss, seed: ss + seedSE + 16, coins: mu + salt,
+		pub: 16 + c1, priv: ss + (16 + c1) + 2 * n * 8 + ss, ct: c1 + c2 + salt,
+	}
+}
+
+function parseKat(file, limit) {
+	const text = fs.readFileSync(file, "utf8")
+	const vecs = []
+	let cur = null
+	for (const line of text.split("\n")) {
+		const m = /^(count|seed|pk|sk|ct|ss)\s*=\s*(\S*)/.exec(line)
+		if (!m)
+			continue
+		if (m[1] === "count") {
+			if (cur && cur.ss)
+				vecs.push(cur)
+			if (vecs.length >= limit)
+				break
+			cur = { id: Number(m[2]) }
+		}
+		else if (cur)
+			cur[m[1]] = m[2]
+	}
+	if (cur && cur.ss && vecs.length < limit)
+		vecs.push(cur)
+	return vecs.slice(0, limit)
+}
+
+function frodoHeader(rel, comment, prefix, rows) {
+	const fields = ["seed", "coins", "pk", "sk", "ct", "ss"]
+	const blob = []
+	const lines = []
+	for (const row of rows) {
+		const off = blob.length
+		const ns = []
+		for (const field of fields) {
+			const part = row[field]
+			ns.push(part.length)
+			for (const b of part)
+				blob.push(b)
+		}
+		lines.push("\t{ " + row.id + ", 1, " + off + ", { " + ns.join(", ") + " } },")
+	}
+	const bytes = []
+	for (let i = 0; i < blob.length; i += 12) {
+		const slice = blob.slice(i, i + 12).map((b) => "0x" + b.toString(16).padStart(2, "0"))
+		bytes.push("\t" + slice.join(", ") + ",")
+	}
+	const text = `/* ${comment}
+ * ${prefix}: ${rows.length} vectors. Fields: seed, coins, pk digest, sk digest, ct digest, ss.
+ * Regenerated by config/crypto-vectors.js --frodo.
+ */
+#ifndef ${prefix.toUpperCase()}_H
+#define ${prefix.toUpperCase()}_H
+#include <stdint.h>
+typedef struct { uint32_t id; uint8_t result; uint32_t off; uint16_t n[6]; } ${prefix}_vec_t;
+static const uint8_t ${prefix}_blob[] = {
+${bytes.join("\n")}
+};
+static const ${prefix}_vec_t ${prefix}_vec[] = {
+${lines.join("\n")}
+};
+#define ${prefix.toUpperCase()}_COUNT ((unsigned)(sizeof(${prefix}_vec) / sizeof(${prefix}_vec[0])))
+static const uint8_t *${prefix}_at(unsigned i, unsigned field) {
+	const uint8_t *p = ${prefix}_blob + ${prefix}_vec[i].off;
+	unsigned f;
+
+	for(f = 0; f < field; f++)
+		p += ${prefix}_vec[i].n[f];
+	return(p);
+}
+#endif
+`
+	const file = path.join(root, rel)
+	fs.mkdirSync(path.dirname(file), { recursive: true })
+	fs.writeFileSync(file, text)
+}
+
+function frodoTestC(name, level, prg, variant) {
+	const aes = prg === "AES"
+	const body = `/* Host vectors. Not linked into the firmware. ${variant === "FRODO" ? "FrodoKEM" : "eFrodoKEM"}-${level}-${prg}. */
+
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <string.h>
+
+#define SUPPORT_COMMON_CRYPTO_HASH_SHAKE
+#define SUPPORT_COMMON_CRYPTO_LOCK
+#define SUPPORT_COMMON_CRYPTO_KEM_FRODO
+#define MP_CRYPTO_FRODO_LEVEL ${level}
+#define MP_CRYPTO_FRODO_PRG ${prg}
+#define MP_CRYPTO_FRODO_VARIANT ${variant}
+${aes ? `#define SUPPORT_COMMON_CRYPTO_CIPHER_AES
+#define MP_CRYPTO_AES_BITS 128
+` : ""}#include <mp.h>
+#include <crypto/shake.h>
+#include <crypto/lock.h>
+#include <crypto/frodo.h>
+#include <hostcrypto.h>
+
+void test_printk(const char *fmt, ...) {
+	va_list ap;
+
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+}
+
+#include "../../../hash/shake/shake.c"
+#include "../../../lock/lock.c"
+${aes ? `#include "../../../cipher/aes/aes.c"
+` : ""}#include "../frodo.c"
+#include "kat.inc"
+`
+	const file = path.join(root, "common/crypto/kem/frodo/test", name)
+	fs.writeFileSync(file, gpl + "\n" + body)
+}
+
+function frodoAll() {
+	const katRoot = process.env.FRODO_KAT || "/tmp/PQCrypto-LWEKE"
+	const katCommit = execFileSync("git", ["-C", katRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()
+	for (const variant of ["FRODO", "EFRODO"]) {
+		const folder = variant === "FRODO" ? "FrodoKEM" : "eFrodoKEM"
+		for (const level of [640, 976, 1344]) {
+			for (const prg of ["SHAKE", "AES"]) {
+				const lens = frodoLens(level, variant)
+				const sk = lens.priv
+				const rsp = path.join(katRoot, folder, "KAT", "PQCkemKAT_" + sk + (prg === "SHAKE" ? "_shake" : "") + ".rsp")
+				const prefix = (variant === "FRODO" ? "f" : "e") + level + prg.toLowerCase()
+				const rows = []
+				for (const vec of parseKat(rsp, 3)) {
+					const drbg = nistDrbg(Buffer.from(vec.seed, "hex"))
+					const seed = drbg.bytes(lens.seed)
+					const coins = drbg.bytes(lens.coins)
+					const pk = Buffer.from(vec.pk, "hex")
+					const skb = Buffer.from(vec.sk, "hex")
+					const ct = Buffer.from(vec.ct, "hex")
+					const ss = Buffer.from(vec.ss, "hex")
+					if (pk.length !== lens.pub || skb.length !== lens.priv || ct.length !== lens.ct || ss.length !== lens.ss)
+						throw new Error(prefix + " count " + vec.id + " length pk " + pk.length + " sk " + skb.length + " ct " + ct.length + " ss " + ss.length)
+					const dig = (b) => crypto.createHash("shake256").update(b).digest(32)
+					rows.push({ id: vec.id + 1, seed, coins, pk: dig(pk), sk: dig(skb), ct: dig(ct), ss })
+				}
+				if (rows.length !== 3)
+					throw new Error(prefix + " parsed " + rows.length)
+				frodoHeader("common/crypto/kem/frodo/test/" + prefix + ".h",
+					"PQCrypto-LWEKE " + folder + "/KAT/PQCkemKAT_" + sk + (prg === "SHAKE" ? "_shake" : "") + ".rsp @ " + katCommit + ", first 3. SHAKE256 digests of pk, sk and ct.",
+					prefix, rows)
+				frodoTestC(prefix + ".c", level, prg, variant)
+				console.log(prefix + " " + rows.length)
+			}
+		}
+	}
+}
+

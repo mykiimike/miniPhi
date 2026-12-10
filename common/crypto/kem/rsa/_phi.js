@@ -4,7 +4,8 @@ export const phi = {
 	label: "RSA-KEM",
 	group: ["crypto", "kem"],
 	pqc: false,
-	description: "RSA-KEM (RFC 5990) on the RSA key of this build. The public key and the private key are the RSA layouts. Encapsulation coins are one modulus of bytes, an integer z in [1, n). The ciphertext is z^e mod n. The shared secret is 32 bytes of SHAKE-256 over the big-endian z. The private operation is the CRT, and its time follows the length of the exponents, not their bits. Key generation is the RSA one and is slow on this class of CPU. Needs RSA and SHAKE. One operation at a time. mp_crypto_rsakem_decaps_fuse() is the fuse path, role MP_CRYPTO_FUSE_RSAKEM. Nothing here burns a fuse. This module is not linked beside LMS, SLH-DSA or ML-DSA, because those already exclude RSA.",
+	description: "RSA-KEM on the RSA key of this build. The ciphertext is the RFC 5990 operation z^e mod n. The default shared secret is 32 bytes of SHAKE-256 over the big-endian z, which is not the KDF in RFC 5990 or ISO/IEC 18033-2. That construction is what existing peers already verify, so it stays. MP_CRYPTO_RSAKEM_KDF2 (default 0, set in the RSA-KEM header) selects KDF2 with SHA-256: Hash(Z || I2OSP(i, 4)) for i starting at 1. The secret is one hash long, so that is SHA-256(Z || 00 00 00 01). Implicit rejection stays SHAKE-256 of the ciphertext either way. The public key and the private key are the RSA layouts. Encapsulation coins are one modulus of bytes, an integer z in [1, n). Decapsulation is the CRT, then z^e mod n is compared with the ciphertext; a mismatch takes the implicit-rejection path (the CRT still runs, the output is replaced). MP_CRYPTO_RSA_BLINDING, the RSA setting, blinds that base; with the setting on and no RNG, decapsulation returns NO. The CRT exponents are blinded on every decapsulation, whether or not the base is. The stored d is d mod lambda(n) and is not the exponent that runs; dp and dq (d mod (p-1) and d mod (q-1)) become dp + m1*(p-1) and dq + m2*(q-1) with fresh masks in [2^32, 2^64), scanned at len(p)+64 bits. The extra 64 bits add about 4% at 3072 and about 3% at 4096, on top of base blinding when that is on. Without MP_CRYPTO_SCA the masks come from mp_crypto_rng_bytes. A failed draw returns NO and does not write the shared secret, including when base blinding is off. With MP_CRYPTO_SCA, base blinding stays on whatever that setting says, and r and the masks come from one mask generator. No entropy returns NO and does not write the shared secret. Decapsulation only reads the private key; the key bytes do not change. Generated RSA primes are 3 (mod 4), so v2(p-1) = 1 and the multiple of (p-1) hides every bit of dp except the lowest, which is 1. An existing key with a higher valuation still exposes those bits: every congruent exponent shares them. Keys are not rewritten. Encapsulation is a public exponentiation. Key generation is the RSA one, one-time, and is not blinded. The private operation's time follows the length of the exponents, not their bits. Needs RSA and SHAKE; KDF2 also needs SHA-256, which RSA already requires. One operation at a time. mp_crypto_rsakem_decaps_fuse() is the fuse path, role MP_CRYPTO_FUSE_RSAKEM, and is unchanged. Nothing here burns a fuse. This module is not linked beside LMS, SLH-DSA or ML-DSA, because those already exclude RSA.",
+	sca: { status: "blinded", note: "Exponent blinding of dp and dq is mandatory in every build. Base blinding is mandatory under MP_CRYPTO_SCA and follows MP_CRYPTO_RSA_BLINDING otherwise. The stored d is d mod lambda(n) and is not exponentiated. m1 and m2 are fresh values in [2^32, 2^64); under MP_CRYPTO_SCA they and r come from one mask generator, otherwise from mp_crypto_rng_bytes. The scan is len(p)+64 bits. The private key is only read. A failed draw returns NO and does not write the secret. Garner sees residues multiplied by the secret base blind r when base blinding is on. The z^e check stays. Generated primes are 3 (mod 4), so v2(p-1) = 1 and every bit of dp except the lowest is hidden. Residual: after unblinding, that check and the KDF of z see the secret integer; an existing key with v2(p-1) > 1 still exposes those bits of dp, because every exponent congruent to dp modulo (p-1) shares them; encapsulation and key generation are unchanged; the fuse path is the accelerator and is unchanged." },
 	specs: {
 		standard: ["RFC 5990"],
 		security: "128 bit",
@@ -12,9 +13,13 @@ export const phi = {
 		random: "coins",
 	},
 	define: "SUPPORT_COMMON_CRYPTO_KEM_RSAKEM",
-	requires: ["RSA", "SHAKE", "LOCK"],
+	requires: ["RSA", "SHAKE", "LOCK", "CT", "MASK"],
 	sources: ["rsa.c"],
 	headers: ["rsakem.h"],
 	headerDir: "crypto",
-	tests: ["test/vec.c"],
+	tests: ["test/vec.c", "test/kdf2.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: {
+		exempt: [],
+	},
 }

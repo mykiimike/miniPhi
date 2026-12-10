@@ -4,18 +4,19 @@ export const phi = {
 	label: "AES-CCM",
 	group: ["crypto", "mode"],
 	pqc: false,
-	description: "AES-CCM AEAD (RFC 3610 / NIST SP 800-38C), one-shot: CBC-MAC for the tag, CTR for the ciphertext, the tag XORed with AES(CTR_0). Only the AES forward cipher is used, so it reuses the AES context the caller already started. Nonce 7..13 bytes, tag 4,6,8,10,12,14 or 16 bytes. The tag is verified before any plaintext is released. Constant time: the tag compare reads every byte. The caller owns the buffers, so nothing is allocated.",
+	description: "AES-CCM AEAD (RFC 3610 / NIST SP 800-38C), one-shot: CBC-MAC for the tag, CTR for the ciphertext, the tag XORed with AES(CTR_0). Only the AES forward cipher is used, so it reuses the AES context the caller already started. Nonce 7..13 bytes and must never repeat for a key; the caller supplies it. Tag 4,6,8,10,12,14 or 16 bytes. The payload must fit in L = 15-nlen octets and AAD must be below 65280 bytes (two-octet length). The MAC covers the plaintext. open() CTR-decrypts each block into a 16-byte scratch for the CBC-MAC and writes the caller buffer only after the tag matches (mp_ct_memneq); a mismatch zeros that buffer, as does a failure during the tag computation or the second pass. Rejected arguments leave it untouched. In-place open is safe because the scratch pass does not store into the ciphertext. The compare reads every tag byte. The caller owns the buffers, so nothing is allocated. With MP_CRYPTO_SCA the CBC-MAC chaining value stays two shares through the masked block. The CTR keystream is unmasked before the XOR, into the scratch on the first pass and into the caller buffer only after the tag matches. The tag is unmasked at the end. Seal and open fail when the mask generator has no entropy.",
 	specs: {
 		standard: ["RFC 3610", "NIST SP 800-38C", "ECCG ACM v2"],
 		security: "128 / 192 / 256 bit",
 		random: "nonce",
 		failure: "abort",
 	},
+	sca: { status: "masked", note: "The CBC-MAC chaining value is two Boolean shares across every masked AES block. A public block is XORed into one share. CTR keystream is produced by the masked cipher and unmasked before the XOR. open() XORs it into a 16-byte scratch for the MAC, then into the caller buffer only after the tag matches. The tag is unmasked at the end. Fails closed without entropy. First order." },
 	define: "SUPPORT_COMMON_CRYPTO_MODE_CCM",
 	sources: ["ccm.c"],
 	headers: ["ccm.h"],
 	headerDir: "crypto",
-	requires: ["CIPHER", "AES", "MAC"],
+	requires: ["CIPHER", "AES", "CT", "MASK"],
 	settings: [
 		{
 			name: "MP_CRYPTO_CCM_RAM",
@@ -29,4 +30,6 @@ export const phi = {
 		},
 	],
 	tests: ["test/vec.c", "test/b192.c", "test/b256.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: {},
 }

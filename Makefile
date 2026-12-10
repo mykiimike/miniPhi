@@ -1,7 +1,18 @@
-.PHONY: all clean config doc flash test
+.PHONY: all clean config ctlint doc dudect firmware flash test
 
 test:
 	node config/test.js
+
+ctlint:
+	node config/ctlint.js
+
+dudect:
+	@mkdir -p build-ci-host
+	gcc -std=c99 -Wall -Wextra -Werror -O2 -Icommon/test -Icommon common/crypto/ct/test/dudect.c -o build-ci-host/dudect -lm
+	./build-ci-host/dudect
+
+firmware:
+	node config/ci.js
 
 all: build/Makefile
 	$(MAKE) -C build
@@ -44,3 +55,7 @@ doc:
 #    $(RM) $(PROJECT_PATH)/doc/html/*.*; \
 #    $(RM) $(PROJECT_PATH)/doc/latex/*.*
 
+
+.PHONY: cttaint
+cttaint:
+	node config/cttaint.js

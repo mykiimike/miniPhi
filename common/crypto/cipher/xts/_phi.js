@@ -4,18 +4,19 @@ export const phi = {
 	label: "XTS",
 	group: ["crypto", "cipher"],
 	pqc: false,
-	description: "XTS-AES (IEEE 1619), one data unit at a time. The key is Key1 || Key2, 32 bytes for AES-128 or 64 for AES-256. mp_crypto_xts_set_tweak() takes the 16-byte little-endian data-unit number, then mp_crypto_xts_update() encrypts and mp_crypto_xts_update_inv() decrypts. A unit shorter than 16 bytes is refused; any other length uses ciphertext stealing. The tweak multiplication is a branchless mask. Runs in software everywhere, on the AES block when that accelerator accepts the key. When the series also declares an XTS accelerator, mp_crypto_xts_crypt() encrypts one 16, 32 or 64 byte flash line from a fuse slot of role MP_CRYPTO_FUSE_XTS. The caller owns the context, so nothing is allocated.",
+	description: "XTS-AES (IEEE 1619), one data unit at a time. The key is Key1 || Key2, 32 bytes for AES-128 or 64 for AES-256. mp_crypto_xts_set_tweak() takes the 16-byte little-endian data-unit number, then mp_crypto_xts_update() encrypts and mp_crypto_xts_update_inv() decrypts. A unit shorter than 16 bytes is refused; any other length uses ciphertext stealing. The tweak multiplication is a branchless mask. Runs in software everywhere, on the AES block when that accelerator accepts the key. When the series also declares an XTS accelerator, mp_crypto_xts_crypt() encrypts one 16, 32 or 64 byte flash line from a fuse slot of role MP_CRYPTO_FUSE_XTS. The caller owns the context, so nothing is allocated. With MP_CRYPTO_SCA the tweak T = E_K2(i) is two shares (the context grows by 16 bytes) and multiplication by alpha is done on each share. P xor T enters the masked block as shares; the ciphertext is unmasked after the second XOR with T. set_tweak and update fail without entropy. The fuse call mp_crypto_xts_crypt() is unchanged: the key stays inside the accelerator.",
 	specs: {
 		standard: ["IEEE 1619", "ECCG ACM v2"],
 		security: "128 / 256 bit",
 		lengths: { block: "16", tweak: "16" },
 		random: "nonce",
 	},
+	sca: { status: "masked", note: "T = E_K2(i) is two Boolean shares, refreshed by the masked AES block. Multiplication by alpha is linear and runs share by share. The data block enters as (P ^ T0, T1); the ciphertext is unmasked only after the XOR with both tweak shares. Ciphertext stealing mixes public ciphertext bytes. The fuse path mp_crypto_xts_crypt is not masked (key inside the accelerator). Fails closed without entropy." },
 	define: "SUPPORT_COMMON_CRYPTO_CIPHER_XTS",
 	sources: ["xts.c"],
 	headers: ["xts.h"],
 	headerDir: "crypto",
-	requires: ["AES"],
+	requires: ["AES", "CT", "LOCK", "MASK"],
 	settings: [
 		{
 			name: "MP_CRYPTO_XTS_RAM",
@@ -29,4 +30,6 @@ export const phi = {
 		},
 	],
 	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: {},
 }

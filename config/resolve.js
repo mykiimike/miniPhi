@@ -664,6 +664,7 @@ export function analyze(catalog, sel, exists) {
 		archCpus = 1
 	}
 	const archTaskShare = !!picked("taskShare")
+	const archMulVartime = !!picked("mulVartime")
 
 	return {
 		target: {
@@ -704,7 +705,7 @@ export function analyze(catalog, sel, exists) {
 		gates,
 		sources,
 		defines: [arch.data.define, mcu.define, ...(sel.defines || [])].filter(Boolean),
-		archCaps: { cpus: archCpus, taskShare: archTaskShare },
+		archCaps: { cpus: archCpus, taskShare: archTaskShare, mulVartime: archMulVartime },
 		includes: ["include"],
 		headers,
 		headerDefines: [

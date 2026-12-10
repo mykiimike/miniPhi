@@ -10,9 +10,12 @@ export const phi = {
 		security: "128 / 256 bit",
 		random: "none",
 	},
+	sca: { status: "none", note: "public input; secret inputs go through the masked Keccak of MASK" },
 	define: "SUPPORT_COMMON_CRYPTO_HASH_SHAKE",
+	requires: ["CT"],
 	sources: ["shake.c"],
 	headers: ["shake.h"],
 	headerDir: "crypto",
 	tests: ["test/vec.c"],
+	ctlint: {},
 }

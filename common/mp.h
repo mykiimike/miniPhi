@@ -176,6 +176,9 @@
 	#ifdef SUPPORT_COMMON_DMA
 		#include <dma/dma.h>
 	#endif
+	#ifdef SUPPORT_COMMON_CRYPTO_CT
+		#include <crypto/ct.h>
+	#endif
 	#ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
 		#include <crypto/blake2s.h>
 	#endif
@@ -257,6 +260,9 @@
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_KEM_MLKEM
 	#include <crypto/mlkem.h>
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_KEM_FRODO
+	#include <crypto/frodo.h>
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_KEM_HQC
 	#include <crypto/hqc.h>

@@ -4,21 +4,27 @@ export const phi = {
 	label: "LMS",
 	group: ["crypto", "sign"],
 	pqc: true,
-	description: "Stateful hash-based signatures (RFC 8554), LMS_SHA256_M32_H5 with LMOTS_SHA256_N32_W8. Post-quantum. The private key is a 16-byte identifier I and a 32-byte seed; the LMOTS secrets x[i] are derived from them by a PRF, so the whole tree is rebuilt on demand. The public key is the Merkle root (56 bytes) and the signature is 1292 bytes. Signing is stateful: the leaf counter q must advance and never repeat, so the page only verifies a stored signature. The hash is SHA-256, which this requires. Constant time with respect to the secret: the secret only ever enters a hash input, never a branch or an index. One operation at a time. mp_crypto_lms_sign_fuse() is the fuse path, role MP_CRYPTO_FUSE_LMS: a series accelerator supplies mp_arch_lms_sign_fuse(), and the wrapped blob is that arch's.",
+	description: "Stateful hash-based signatures (RFC 8554), LMS_SHA256_M32_H5 with LMOTS_SHA256_N32_W8. Post-quantum. The stored secret is 52 bytes: a 16-byte identifier I, a 32-byte seed and the leaf counter q. The LM-OTS secrets x[i] are derived from I and the seed by SHA-256, so the Merkle tree is rebuilt on demand. The public key is the Merkle root (56 bytes) and the signature is 1292 bytes. Each leaf q is used at most once (RFC 8554 §5.4.1, NIST SP 800-208 §8.1). mp_crypto_lms_sign() takes a mutable key and refuses when q >= 2^h (that exhaustion is permanent). Under the crypto lock it reserves the next leaf by advancing q; that leaf is never handed out again in this boot. It then releases the lock and calls persist with a snapshot of I, the seed and the reserved q. persist must store a q at least that large, must not move a stored q backwards, and must return TRUE only after the write is durable. An optional load callback, when set, reads the durable key back outside the lock; sign continues only when that q is at least the reserved value. NULL load trusts persist. A NULL persist, FALSE, or a short read-back fails the signature, wipes the signature buffer and leaves the reserved leaf burned: rolling q back can reuse it if the write landed. A power loss after persist returns and before the signature is published wastes one leaf, which is the safe direction. persist and load do not run under the crypto lock, so a flash write does not hold the kernel ceiling, and they must not call sign on this key. The RAM key also holds the callbacks; those pointers are not key material. The page only verifies a stored signature because it has no non-volatile store. The seed and the LM-OTS private elements only enter SHA-256. q is published in the signature. The signature itself is computed under the crypto lock, one operation at a time. mp_crypto_lms_sign_fuse() is the fuse path, role MP_CRYPTO_FUSE_LMS: a series accelerator supplies mp_arch_lms_sign_fuse(), and the wrapped blob is that arch's. With MP_CRYPTO_SCA, I and the seed are fresh Boolean shares and every LM-OTS secret and the randomizer C are derived with masked SHA-256. The stored key stays 52 bytes. MP_CRYPTO_SCA_HASHSIG defaults to 0 in the header; declare it on MASK, not in this module. At 0 the chain hashes and the Merkle tree stay on plain SHA-256. On the host (gcc -O2, one key generation plus one signature) that is about 2 times the plain run. At 1 each chain step below the revealed position stays masked and the signer opens the signature element; the same host run is about 267 times the plain one. The chain end of every other leaf is opened before D_PBLC, the leaf hash and the Merkle tree, which stay on plain SHA-256. Without entropy, signing returns 0 before q advances and before persist. The fuse path is unchanged.",
 	specs: {
 		standard: ["RFC 8554", "ECCG ACM v2"],
 		security: "128 bit",
 		lengths: { priv: "52", pub: "56", sig: "1292", seed: "32" },
 		random: "none",
 	},
+	sca: { status: "partial", note: "The LM-OTS seed derivation H(I || q || i || 0xff || SEED) and the C derivation run on masked SHA-256, with I and SEED as fresh Boolean shares per signature and per keygen. C is opened because the signature carries it. MP_CRYPTO_SCA_HASHSIG defaults to 0 in lms.h; the setting belongs on MASK. At 1, x[i] stays shared and each chain step below the revealed coefficient stays on masked SHA-256; the signer opens the signature element. Full chains of the other leaves are opened at the chain end, then D_PBLC, the leaf hash and the Merkle tree stay on plain SHA-256. At 0 those chain and Merkle hashes stay on plain SHA-256. A missing entropy source fails the signature before q advances and before persist. The fuse path is not masked. Host gcc -O2, clock(), seed 0x11, message miniPhi, one key generation and one signature: plain 0.087 s + 0.085 s, option 0 is 0.176 s + 0.180 s (about 2 times), option 1 is 22.827 s + 23.182 s (about 267 times)." },
 	define: "SUPPORT_COMMON_CRYPTO_SIGN_LMS",
 	sources: ["lms.c"],
 	headers: ["lms.h"],
 	headerDir: "crypto",
-	requires: ["SHA256", "LOCK"],
+	requires: ["SHA256", "LOCK", "CT", "MASK"],
 	settings: [
 		/* peak RAM of a verify operation: the tree is rebuilt on the stack */
 		{ name: "MP_CRYPTO_LMS_RAM", label: "RAM", type: "number", unit: "bytes", default: 3072, min: 3072, max: 3072, ram: true },
 	],
-	tests: ["test/vec.c"],
+	tests: ["test/vec.c", "test/state.c"],
+	tvla: ["test/tvla.c", "test/tvla_chain.c"],
+	/* Nothing to exempt: the lint found no division or variable-time long
+	 * multiply in any LMS function. Verify's compares are on the public
+	 * signature and did not emit one either. */
+	ctlint: { exempt: [] },
 }

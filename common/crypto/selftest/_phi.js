@@ -3,6 +3,7 @@ export const phi = {
 	name: "SELFTEST",
 	label: "Self-test",
 	description: "Known-answer checks of the standalone algorithms, one file under selftest/cipher, selftest/hash, selftest/mac, selftest/kdf or selftest/kem. A switch per algorithm, on unless the board turns it off. Nothing runs at boot: the app calls mp_crypto_selftest(\"AES\") when it wants to know that the implementation it will actually use, including an accelerator that accepted the operation, still matches the known answer. hw/diff.c compares that accelerator to the software path on the same inputs when the build has both. The directory is common/crypto/selftest, three path components, so it is not a class on the Cryptography page.",
+	sca: { status: "none", note: "known-answer data only" },
 	define: "SUPPORT_COMMON_CRYPTO_SELFTEST",
 	sources: [
 		"index.c",
@@ -20,6 +21,7 @@ export const phi = {
 		"mac/poly1305.c",
 		"kdf/hkdf.c",
 		"kem/mlkem.c",
+		"kem/frodo.c",
 		"kem/hqc.c",
 		"kem/x25519.c",
 		"kem/x448.c",
@@ -41,10 +43,11 @@ export const phi = {
 		{ name: "MP_CRYPTO_SELFTEST_HKDF", label: "HKDF", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_POLY1305", label: "Poly1305", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_MLKEM", label: "ML-KEM", type: "bool", default: true },
+		{ name: "MP_CRYPTO_SELFTEST_FRODO", label: "FrodoKEM", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_HQC", label: "HQC-128", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_X25519", label: "X25519", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_X448", label: "X448", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_RSAKEM", label: "RSA-KEM", type: "bool", default: true },
 	],
-	tests: ["test/aes.c", "test/chacha20.c", "test/xts.c", "test/sha1.c", "test/sha256.c", "test/sha384.c", "test/sha512.c", "test/blake2s.c", "test/shake.c", "test/hmac.c", "test/hkdf.c", "test/poly1305.c", "test/mlkem512.c", "test/mlkem768.c", "test/mlkem1024.c", "test/hqc.c", "test/x25519.c", "test/x448.c", "test/rsakem.c"],
+	tests: ["test/aes.c", "test/chacha20.c", "test/xts.c", "test/sha1.c", "test/sha256.c", "test/sha384.c", "test/sha512.c", "test/blake2s.c", "test/shake.c", "test/hmac.c", "test/hkdf.c", "test/poly1305.c", "test/mlkem512.c", "test/mlkem768.c", "test/mlkem1024.c", "test/frodo640shake.c", "test/frodo640aes.c", "test/frodo976shake.c", "test/frodo976aes.c", "test/frodo1344shake.c", "test/frodo1344aes.c", "test/efrodo640shake.c", "test/efrodo640aes.c", "test/efrodo976shake.c", "test/efrodo976aes.c", "test/efrodo1344shake.c", "test/efrodo1344aes.c", "test/hqc.c", "test/x25519.c", "test/x448.c", "test/rsakem.c"],
 }

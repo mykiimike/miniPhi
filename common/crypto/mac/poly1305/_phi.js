@@ -4,14 +4,16 @@ export const phi = {
 	label: "Poly1305",
 	group: ["crypto", "mac"],
 	pqc: false,
-	description: "Poly1305 one-time MAC (RFC 7539), 130-bit prime field, 16-byte tag. The 32-byte key (r || s) is one-time: a fresh key per message, never reused. No table and no S-box: five 26-bit limbs and 64-bit products, so it is constant time by construction. Used by the ChaCha20-Poly1305 AEAD which derives a fresh key per message. The caller owns the context, so nothing is allocated.",
+	description: "Poly1305 one-time MAC (RFC 7539), 130-bit prime field, 16-byte tag. The 32-byte key (r || s) is one-time: a fresh key per message, never reused. Five 26-bit limbs. The 32x32->64 products go through mp_ct_mul, and the final h >= p select is a mask. Used by the ChaCha20-Poly1305 AEAD which derives a fresh key per message. The caller owns the context, so nothing is allocated.",
 	specs: {
 		standard: ["RFC 8439"],
 		security: "128 bit",
 		lengths: { key: "32", tag: "16" },
 		random: "none",
 	},
+	sca: { status: "none", note: "one-time key: a key is never used on two messages, so there is nothing to average" },
 	define: "SUPPORT_COMMON_CRYPTO_MAC_POLY1305",
+	requires: ["CT"],
 	sources: ["poly1305.c"],
 	headers: ["poly1305.h"],
 	headerDir: "crypto",
@@ -28,4 +30,5 @@ export const phi = {
 		},
 	],
 	tests: ["test/vec.c"],
+	ctlint: {},
 }
