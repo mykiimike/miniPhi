@@ -155,10 +155,10 @@ int mp_cpu_mutex_try(mp_cpu_mutex_t *mutex) {
 
 	mp_interrupt_disable();
 	me = mp_cpu_id();
-	if(mutex->owner == me)
+	if(__atomic_load_n(&mutex->owner, __ATOMIC_RELAXED) == me)
 		mutex->depth++;
 	else if(!__atomic_exchange_n(&mutex->flag, 1, __ATOMIC_ACQUIRE)) {
-		mutex->owner = me;
+		__atomic_store_n(&mutex->owner, me, __ATOMIC_RELAXED);
 		mutex->depth = 1;
 	}
 	else
@@ -181,7 +181,7 @@ void mp_cpu_mutex_give(mp_cpu_mutex_t *mutex) {
 
 	mp_interrupt_disable();
 	if(mutex->depth && !--mutex->depth) {
-		mutex->owner = -1;
+		__atomic_store_n(&mutex->owner, -1, __ATOMIC_RELAXED);
 		__atomic_store_n(&mutex->flag, 0, __ATOMIC_RELEASE);
 	}
 	mp_interrupt_restore(irq);
@@ -473,6 +473,18 @@ static void _mp_task_served_hold(void) {
 
 int mp_task_running(void) {
 	return(_mp_task_running_n);
+}
+
+mp_task_t *mp_task_current(void) {
+	int n;
+
+	n = _mp_task_running_n;
+	if(n <= 0)
+		return(NULL);
+	/* Past the stored frames the innermost pointer was not kept. */
+	if(n > _MP_TASK_PASS_NEST)
+		n = _MP_TASK_PASS_NEST;
+	return(_mp_task_running[n - 1]);
 }
 
 /* A long callback keeps the outer pass open. A task that already returned
