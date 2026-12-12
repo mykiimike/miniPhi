@@ -77,6 +77,20 @@ void mp_task_unlock(mp_task_lock_t key) {
 	_mp_task_runpri = key;
 }
 
+mp_task_lock_t mp_task_boost(unsigned char ceiling) {
+	if(ceiling >= MP_TASK_PRIORITIES)
+		ceiling = (unsigned char)(MP_TASK_PRIORITIES - 1);
+	if(_mp_task_live == NULL)
+		return(0);
+	return(_mp_task_raise(ceiling));
+}
+
+void mp_task_unboost(mp_task_lock_t key) {
+	if(_mp_task_live == NULL)
+		return;
+	_mp_task_runpri = key;
+}
+
 #if MP_CPUS > 1
 mp_task_lock_t mp_task_mutex_lock(mp_cpu_mutex_t *mutex) {
 	mp_task_lock_t key = _mp_task_raise(MP_TASK_CEILING_KERNEL);

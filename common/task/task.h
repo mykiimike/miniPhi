@@ -194,6 +194,10 @@
 	void mp_task_wake(mp_task_t *task);
 	void mp_task_delay(mp_task_t *task, unsigned long delay);
 	void mp_task_priority(mp_task_t *task, unsigned char priority);
+	/* Innermost callback on this core, NULL outside one. The running
+	 * stack keeps four frames; a deeper nest still reports the fourth.
+	 * An interrupt sees the task it cut, so it must not take a lock. */
+	mp_task_t *mp_task_current(void);
 	void mp_task_affinity(mp_task_t *task, unsigned char mask);
 	unsigned long mp_task_idle(mp_task_handler_t *hdl);
 
@@ -276,6 +280,11 @@
 	#if MP_TASK_SCHEDULER == MP_TASK_SCHED_PREEMPT
 		mp_task_lock_t mp_task_lock(unsigned char ceiling);
 		void mp_task_unlock(mp_task_lock_t key);
+		/* Running priority of this core, without the scheduler mutex.
+		 * mp_task_lock holds that mutex for the whole section. The key is
+		 * the previous running priority. A higher task can still preempt. */
+		mp_task_lock_t mp_task_boost(unsigned char ceiling);
+		void mp_task_unboost(mp_task_lock_t key);
 		/* The series pends its software interrupt. */
 		void mp_task_pend(void);
 		/**
@@ -287,6 +296,10 @@
 	#else
 		#define mp_task_lock(ceiling) ((mp_task_lock_t)0)
 		#define mp_task_unlock(key)   ((void)(key))
+		/* A callback runs to completion. Nothing on this core can enter
+		 * it, so there is no running priority to raise. */
+		#define mp_task_boost(ceiling) ((mp_task_lock_t)0)
+		#define mp_task_unboost(key)   ((void)(key))
 	#endif
 	#define MP_TASK_CEILING_KERNEL ((unsigned char)(MP_TASK_PRIORITIES - 1))
 

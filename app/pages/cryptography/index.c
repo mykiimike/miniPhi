@@ -166,8 +166,18 @@ extern const uint8_t _sysinfo_mldsa_msg[7];
 extern const uint8_t _sysinfo_mldsa_sig[MP_CRYPTO_MLDSA_SIG_SIZE];
 #endif
 
+#define _SYSINFO_SIGN_PRIV 32
+#if defined(SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P256) && (MP_CRYPTO_ECDSA_P256_PRIV > _SYSINFO_SIGN_PRIV)
+	#undef _SYSINFO_SIGN_PRIV
+	#define _SYSINFO_SIGN_PRIV MP_CRYPTO_ECDSA_P256_PRIV
+#endif
+#if defined(SUPPORT_COMMON_CRYPTO_SIGN_ED25519) && (MP_CRYPTO_ED25519_PRIV > _SYSINFO_SIGN_PRIV)
+	#undef _SYSINFO_SIGN_PRIV
+	#define _SYSINFO_SIGN_PRIV MP_CRYPTO_ED25519_PRIV
+#endif
+
 static void _sysinfo_sign_test(sysinfo_t *sysinfo, const mp_crypto_sign_algo_t *algo) {
-	static uint8_t priv[32];
+	static uint8_t priv[_SYSINFO_SIGN_PRIV];
 	static uint8_t pub[64];
 	static uint8_t sigbuf[64];
 	static const uint8_t seed[32] = {
@@ -197,6 +207,9 @@ static void _sysinfo_sign_test(sysinfo_t *sysinfo, const mp_crypto_sign_algo_t *
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_LMS
 	if(strcmp(algo->name, "LMS") == 0) {
+		/* Verify only. Signing consumes a leaf, and this page has no
+		 * non-volatile store for q. A RAM persist is honest only for a
+		 * throwaway test key, which this page does not create. */
 		vector = 1;
 		ok = mp_crypto_sign_verify(algo->name, _sysinfo_lms_pub, _sysinfo_lms_msg, sizeof(_sysinfo_lms_msg), _sysinfo_lms_sig, MP_CRYPTO_LMS_SIG);
 	}
