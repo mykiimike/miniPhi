@@ -49,6 +49,13 @@
 		uint8_t block[MP_CRYPTO_BLAKE2S_BLOCK];
 		uint8_t used;
 
+		/**
+		 * 1 when the context must not be used. Set when the key is rejected
+		 * and after a successful final. update and final then return FALSE
+		 * and leave the digest untouched. mp_crypto_blake2s_init() clears it.
+		 */
+		uint8_t dead;
+
 	#ifdef MP_CRYPTO_SCA
 		/** keyed mode: chaining value, Boolean shares */
 		uint32_t sh_state[8][2];
@@ -56,8 +63,6 @@
 		uint32_t sh_block[16][2];
 		/** 1 when sh_state and sh_block hold the keyed digest */
 		uint8_t keyed;
-		/** 1 when init_key failed closed; update and final then fail */
-		uint8_t dead;
 	#endif
 
 	#ifdef MP_ARCH_BLAKE2S
@@ -70,24 +75,59 @@
 
 	void mp_crypto_blake2s_init(mp_crypto_blake2s_t *ctx);
 	/**
-	 * key NULL or keylen 0 is the unkeyed digest; a longer key is cut at
-	 * MP_CRYPTO_BLAKE2S_KEY. FALSE when MP_CRYPTO_SCA is on, a key is set,
-	 * and the mask generator has no entropy: the context then holds no key.
-	 * TRUE otherwise, including every call with MP_CRYPTO_SCA off.
+	 * keylen 0 is the unkeyed digest (key may be NULL). A NULL key with a
+	 * non-zero length, or a length above MP_CRYPTO_BLAKE2S_KEY, is refused:
+	 * the context is wiped and dead, and this returns FALSE. Also FALSE when
+	 * MP_CRYPTO_SCA is on, a key is set, and the mask generator has no
+	 * entropy: the context then holds no key.
 	 */
 	mp_ret_t mp_crypto_blake2s_init_key(mp_crypto_blake2s_t *ctx, const void *key, unsigned int keylen);
+	#ifdef MP_CRYPTO_SCA
+		/**
+		 * Same as mp_crypto_blake2s_init_key(). key1 NULL means key0 is the raw
+		 * key, masked inside, and key0 is not written. A key that is already
+		 * two Boolean shares is refreshed in place: key0[i] ^ key1[i] stays
+		 * the key byte. keylen 0 is the unkeyed digest.
+		 */
+		mp_ret_t mp_crypto_blake2s_init_key_shares(mp_crypto_blake2s_t *ctx, uint8_t *key0, uint8_t *key1, unsigned int keylen);
+	#endif
 	/**
-	 * FALSE when a keyed context has no entropy or init_key already failed.
+	 * FALSE when the context is dead, or a keyed context has no entropy.
 	 * The context is left unchanged on an entropy failure. TRUE otherwise.
+	 * The bytes are public. A secret message uses mp_crypto_blake2s_update_secret().
 	 */
 	mp_ret_t mp_crypto_blake2s_update(mp_crypto_blake2s_t *ctx, const void *data, unsigned int size);
+	#ifdef MP_CRYPTO_SCA
+		/**
+		 * Message shares on a keyed context. in1 NULL means the bytes are public.
+		 * FALSE, context unchanged, when the generator has no entropy.
+		 * FALSE and the context is wiped when it is not keyed or in0 is missing:
+		 * an unkeyed digest would absorb the secret in the clear.
+		 */
+		mp_ret_t mp_crypto_blake2s_update_shares(mp_crypto_blake2s_t *ctx, const uint8_t *in0, const uint8_t *in1, unsigned int size);
+		/** Secret message bytes. Masked inside; data is not modified. Same failure rule as update_shares. */
+		mp_ret_t mp_crypto_blake2s_update_secret(mp_crypto_blake2s_t *ctx, const void *data, unsigned int size);
+	#endif
 	/**
-	 * FALSE when a keyed context has no entropy or init_key already failed;
+	 * FALSE when the context is dead, or a keyed context has no entropy;
 	 * digest is then left untouched. The digest of a successful keyed call
-	 * is recombined here because it is the value handed back to the caller.
-	 * TRUE otherwise. The context is wiped on success.
+	 * is recombined here because it is the MAC handed back to the caller.
+	 * TRUE otherwise. On success the context is wiped and stays dead, so a
+	 * later update or final returns FALSE and does not write another digest.
 	 */
 	mp_ret_t mp_crypto_blake2s_final(mp_crypto_blake2s_t *ctx, uint8_t digest[MP_CRYPTO_BLAKE2S_SIZE]);
+	#ifdef MP_CRYPTO_SCA
+		/**
+		 * End a keyed digest into two shares. out1 NULL unmasks into out0, same
+		 * as mp_crypto_blake2s_final(). out0[i] ^ out1[i] is digest byte i when
+		 * both are set, and the digest is not recombined. The two buffers must
+		 * not overlap. FALSE and nothing is written when the context is dead
+		 * or the generator has no entropy: the context is left as it is.
+		 * FALSE and the context is wiped when it is not keyed or out0 is missing.
+		 * On success the context is wiped and stays dead.
+		 */
+		mp_ret_t mp_crypto_blake2s_final_shares(mp_crypto_blake2s_t *ctx, uint8_t out0[MP_CRYPTO_BLAKE2S_SIZE], uint8_t out1[MP_CRYPTO_BLAKE2S_SIZE]);
+	#endif
 	void mp_crypto_blake2s(const void *data, unsigned int size, uint8_t digest[MP_CRYPTO_BLAKE2S_SIZE]);
 
 	#if defined(SUPPORT_COMMON_CRYPTO_SELFTEST) && defined(MP_ARCH_BLAKE2S)

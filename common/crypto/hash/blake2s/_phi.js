@@ -4,7 +4,7 @@ export const phi = {
 	label: "BLAKE2s",
 	group: ["crypto", "hash"],
 	pqc: false,
-	description: "BLAKE2s-256 digest (RFC 7693), one shot or streamed through a context the caller owns. The 32-bit variant, suited to a Cortex-M. An optional key of up to 32 bytes turns it into a MAC. Runs in software everywhere. When the series or the MCU declares a BLAKE2S accelerator, the build adds its sources and MP_ARCH_BLAKE2S, and an unkeyed context runs on the hardware whenever the arch accepts it. A keyed digest stays in software. With MP_CRYPTO_SCA a keyed digest keeps the key block and the chaining value as Boolean shares through every compression. Additions in G use the masked adder; rotates and xors run share by share. The digest is recombined at the end. Unkeyed hashing is unchanged and does not need entropy. init_key, update and final return FALSE when a keyed call has no entropy. A short keyed digest, the key block plus one partial block, is roughly 600 times the plain call.",
+	description: "BLAKE2s-256 digest (RFC 7693), one shot or streamed through a context the caller owns. The 32-bit variant, suited to a Cortex-M. A key of 1 to 32 bytes turns it into a MAC. A longer key, or a missing key with a non-zero length, is refused and the context is left unusable. final() wipes the context and leaves it unusable, so a later update or final cannot return a digest. Runs in software everywhere. When the series or the MCU declares a BLAKE2S accelerator, the build adds its sources and MP_ARCH_BLAKE2S, and an unkeyed context runs on the hardware whenever the arch accepts it. A keyed digest stays in software. With MP_CRYPTO_SCA a keyed digest keeps the key block and the chaining value as Boolean shares through every compression. Additions in G use the masked adder; rotates and xors run share by share. update() takes a public message. update_secret() and update_shares() take a secret one, and final_shares() can leave the digest shared. init_key_shares() accepts a key that is already two shares. Unkeyed hashing is not masked, does not need entropy, and refuses a secret message. init_key, update and final return FALSE when a keyed call has no entropy or the context is dead. A short keyed digest, the key block plus one partial block, is roughly 600 times the plain call.",
 	specs: {
 		standard: ["RFC 7693"],
 		security: "128 bit",
@@ -13,7 +13,7 @@ export const phi = {
 	},
 	sca: {
 		status: "masked",
-		note: "Keyed mode: the key block and the chaining value are Boolean shares through every compression. G additions are mp_crypto_mask_add; xor and rotations run share by share. The digest is recombined at the end. Unkeyed hashing takes public input and is not masked.",
+		note: "Keyed mode: the key block and the chaining value are Boolean shares through every compression. The key is masked a byte at a time, or accepted already shared. G additions are mp_crypto_mask_add; xor and rotations run share by share. update() takes a public message as (byte, 0). update_secret() and update_shares() share the message. final() recombines the digest; final_shares() can leave it shared. Unkeyed hashing takes public input and is not masked.",
 	},
 	define: "SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S",
 	requires: ["CT", "MASK"],
