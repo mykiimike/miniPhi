@@ -103,13 +103,24 @@ static void _blake2s_kill(mp_crypto_blake2s_t *ctx) {
 	ctx->dead = 1;
 }
 
-static void _blake2s_compress(mp_crypto_blake2s_t *ctx, uint8_t *block, int last) {
+/* FALSE, context dead, when count + used would wrap the 64-bit byte counter. */
+static mp_ret_t _blake2s_add_count(mp_crypto_blake2s_t *ctx) {
+	if(ctx->count > UINT64_MAX - (uint64_t)ctx->used) {
+		_blake2s_kill(ctx);
+		return(FALSE);
+	}
+	ctx->count += ctx->used;
+	return(TRUE);
+}
+
+static mp_ret_t _blake2s_compress(mp_crypto_blake2s_t *ctx, uint8_t *block, int last) {
 	uint32_t m[16];
 	uint32_t v[16];
 	uint32_t t0, t1;
 	int i, round;
 
-	ctx->count += ctx->used;
+	if(_blake2s_add_count(ctx) != TRUE)
+		return(FALSE);
 	t0 = (uint32_t)ctx->count;
 	t1 = (uint32_t)(ctx->count >> 32);
 
@@ -144,6 +155,7 @@ static void _blake2s_compress(mp_crypto_blake2s_t *ctx, uint8_t *block, int last
 	mp_crypto_wipe(m, sizeof(m));
 	mp_crypto_wipe(v, sizeof(v));
 	mp_crypto_wipe(block, MP_CRYPTO_BLAKE2S_BLOCK);
+	return(TRUE);
 }
 
 #undef G
@@ -213,14 +225,15 @@ static void _blake2s_absorb_byte(mp_crypto_mask_rng_t *rng, uint32_t block[][2],
 	mp_crypto_wipe(&s1, sizeof(s1));
 }
 
-static void _blake2s_compress_masked(mp_crypto_blake2s_t *ctx, mp_crypto_mask_rng_t *rng, int last) {
+static mp_ret_t _blake2s_compress_masked(mp_crypto_blake2s_t *ctx, mp_crypto_mask_rng_t *rng, int last) {
 	uint32_t m[16][2];
 	uint32_t v[16][2];
 	uint32_t t0, t1;
 	int i;
 	int round;
 
-	ctx->count += ctx->used;
+	if(_blake2s_add_count(ctx) != TRUE)
+		return(FALSE);
 	t0 = (uint32_t)ctx->count;
 	t1 = (uint32_t)(ctx->count >> 32);
 	for(i = 0; i < 8; i++)
@@ -262,6 +275,7 @@ static void _blake2s_compress_masked(mp_crypto_blake2s_t *ctx, mp_crypto_mask_rn
 	mp_crypto_wipe(m, sizeof(m));
 	mp_crypto_wipe(v, sizeof(v));
 	mp_crypto_wipe(ctx->sh_block, sizeof(ctx->sh_block));
+	return(TRUE);
 }
 
 static void _blake2s_clear_mask(mp_crypto_blake2s_t *ctx) {
@@ -354,8 +368,12 @@ static mp_ret_t _blake2s_absorb(mp_crypto_blake2s_t *ctx, const uint8_t *p0, con
 		if(p1)
 			p1 += take;
 		size -= take;
-		if(more)
-			_blake2s_compress_masked(ctx, &rng, 0);
+		if(more) {
+			if(_blake2s_compress_masked(ctx, &rng, 0) != TRUE) {
+				mp_crypto_mask_stop(&rng);
+				return(FALSE);
+			}
+		}
 		else
 			break;
 	}
@@ -372,7 +390,10 @@ static mp_ret_t _blake2s_final_masked(mp_crypto_blake2s_t *ctx, uint8_t out0[MP_
 		return(FALSE);
 	for(i = ctx->used; i < MP_CRYPTO_BLAKE2S_BLOCK; i++)
 		_blake2s_put_byte(ctx->sh_block, i, 0, 0);
-	_blake2s_compress_masked(ctx, &rng, 1);
+	if(_blake2s_compress_masked(ctx, &rng, 1) != TRUE) {
+		mp_crypto_mask_stop(&rng);
+		return(FALSE);
+	}
 	for(i = 0; i < 8; i++) {
 		mp_crypto_mask_refresh(&rng, ctx->sh_state[i]);
 		if(out1) {
@@ -394,7 +415,7 @@ static mp_ret_t _blake2s_final_masked(mp_crypto_blake2s_t *ctx, uint8_t out0[MP_
 
 #endif
 
-static void _blake2s_soft_update(mp_crypto_blake2s_t *ctx, const uint8_t *data, unsigned int size) {
+static mp_ret_t _blake2s_soft_update(mp_crypto_blake2s_t *ctx, const uint8_t *data, unsigned int size) {
 	unsigned int fill;
 
 	while(size > 0) {
@@ -402,16 +423,18 @@ static void _blake2s_soft_update(mp_crypto_blake2s_t *ctx, const uint8_t *data, 
 		if(size > fill) {
 			memcpy(ctx->block + ctx->used, data, fill);
 			ctx->used = MP_CRYPTO_BLAKE2S_BLOCK;
-			_blake2s_compress(ctx, ctx->block, 0);
+			if(_blake2s_compress(ctx, ctx->block, 0) != TRUE)
+				return(FALSE);
 			data += fill;
 			size -= fill;
 		}
 		else {
 			memcpy(ctx->block + ctx->used, data, size);
 			ctx->used += size;
-			return;
+			return(TRUE);
 		}
 	}
+	return(TRUE);
 }
 
 static void _blake2s_soft_init(mp_crypto_blake2s_t *ctx, const uint8_t *key, unsigned int keylen) {
@@ -457,7 +480,7 @@ void mp_crypto_blake2s_init(mp_crypto_blake2s_t *ctx) {
  */
 #ifdef MP_CRYPTO_SCA
 mp_ret_t mp_crypto_blake2s_init_key_shares(mp_crypto_blake2s_t *ctx, const uint8_t *key0, const uint8_t *key1, unsigned int keylen) {
-	if(keylen > MP_CRYPTO_BLAKE2S_KEY || (keylen > 0 && !key0)) {
+	if(keylen > MP_CRYPTO_BLAKE2S_KEY || (keylen > 0 && (!key0 || !key1))) {
 		_blake2s_kill(ctx);
 		return(FALSE);
 	}
@@ -475,21 +498,30 @@ mp_ret_t mp_crypto_blake2s_init_key_shares(mp_crypto_blake2s_t *ctx, const uint8
 #endif
 
 mp_ret_t mp_crypto_blake2s_init_key(mp_crypto_blake2s_t *ctx, const void *key, unsigned int keylen) {
-#ifdef MP_CRYPTO_SCA
-	return(mp_crypto_blake2s_init_key_shares(ctx, (const uint8_t *)key, NULL, keylen));
-#else
 	if(keylen > MP_CRYPTO_BLAKE2S_KEY || (keylen > 0 && !key)) {
 		_blake2s_kill(ctx);
 		return(FALSE);
 	}
+#ifdef MP_CRYPTO_SCA
+	if(keylen > 0) {
+		if(_blake2s_init_masked(ctx, (const uint8_t *)key, NULL, keylen) != TRUE)
+			return(FALSE);
+#ifdef MP_ARCH_BLAKE2S
+		ctx->onHardware = NO;
+#endif
+		return(TRUE);
+	}
+#endif
 	_blake2s_soft_init(ctx, key, keylen);
+#ifdef MP_CRYPTO_SCA
+	_blake2s_clear_mask(ctx);
+#endif
 #ifdef MP_ARCH_BLAKE2S
 	ctx->onHardware = NO;
 	if(keylen == 0)
 		ctx->onHardware = mp_arch_blake2s_init(&ctx->hw);
 #endif
 	return(TRUE);
-#endif
 }
 
 /**
@@ -545,8 +577,7 @@ mp_ret_t mp_crypto_blake2s_update(mp_crypto_blake2s_t *ctx, const void *data, un
 	if(ctx->keyed)
 		return(_blake2s_absorb(ctx, data, NULL, size, 0));
 #endif
-	_blake2s_soft_update(ctx, data, size);
-	return(TRUE);
+	return(_blake2s_soft_update(ctx, data, size));
 }
 
 /**
@@ -564,10 +595,19 @@ mp_ret_t mp_crypto_blake2s_update(mp_crypto_blake2s_t *ctx, const void *data, un
  * digest has no entropy. A missing digest leaves the context unchanged.
  */
 #ifdef MP_CRYPTO_SCA
+static int _blake2s_overlap(const void *a, const void *b, size_t n) {
+	uintptr_t x = (uintptr_t)a;
+	uintptr_t y = (uintptr_t)b;
+
+	if(x < y)
+		return((uintptr_t)n > y - x);
+	return((uintptr_t)n > x - y);
+}
+
 mp_ret_t mp_crypto_blake2s_final_shares(mp_crypto_blake2s_t *ctx, uint8_t out0[MP_CRYPTO_BLAKE2S_SIZE], uint8_t out1[MP_CRYPTO_BLAKE2S_SIZE]) {
 	if(ctx->dead)
 		return(FALSE);
-	if(!ctx->keyed || !out0 || !out1) {
+	if(!ctx->keyed || !out0 || !out1 || _blake2s_overlap(out0, out1, MP_CRYPTO_BLAKE2S_SIZE)) {
 		_blake2s_kill(ctx);
 		return(FALSE);
 	}
@@ -593,7 +633,8 @@ mp_ret_t mp_crypto_blake2s_final(mp_crypto_blake2s_t *ctx, uint8_t digest[MP_CRY
 #endif
 	{
 		memset(ctx->block + ctx->used, 0, MP_CRYPTO_BLAKE2S_BLOCK - ctx->used);
-		_blake2s_compress(ctx, ctx->block, 1);
+		if(_blake2s_compress(ctx, ctx->block, 1) != TRUE)
+			return(FALSE);
 		for(i = 0; i < 8; i++)
 			_blake2s_store(digest + i * 4, ctx->state[i]);
 	}
@@ -608,16 +649,18 @@ mp_ret_t mp_crypto_blake2s_final(mp_crypto_blake2s_t *ctx, uint8_t digest[MP_CRY
  * @param[in] data Bytes
  * @param[in] size Number of bytes
  * @param[out] digest MP_CRYPTO_BLAKE2S_SIZE bytes
+ * @return FALSE when digest is missing, data is missing for a non-zero size,
+ * or the 64-bit length would wrap. digest is then left untouched.
  */
-void mp_crypto_blake2s(const void *data, unsigned int size, uint8_t digest[MP_CRYPTO_BLAKE2S_SIZE]) {
+mp_ret_t mp_crypto_blake2s(const void *data, unsigned int size, uint8_t digest[MP_CRYPTO_BLAKE2S_SIZE]) {
 	mp_crypto_blake2s_t ctx;
 
 	if(!digest)
-		return;
+		return(FALSE);
 	mp_crypto_blake2s_init(&ctx);
 	if(mp_crypto_blake2s_update(&ctx, data, size) != TRUE)
-		return;
-	mp_crypto_blake2s_final(&ctx, digest);
+		return(FALSE);
+	return(mp_crypto_blake2s_final(&ctx, digest));
 }
 
 #if defined(SUPPORT_COMMON_CRYPTO_SELFTEST) && defined(MP_ARCH_BLAKE2S)

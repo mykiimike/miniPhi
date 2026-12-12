@@ -84,9 +84,9 @@
 	mp_ret_t mp_crypto_blake2s_init_key(mp_crypto_blake2s_t *ctx, const void *key, unsigned int keylen);
 	#ifdef MP_CRYPTO_SCA
 		/**
-		 * Same as mp_crypto_blake2s_init_key(). key1 NULL means key0 is the raw
-		 * key, masked inside. Both buffers are only read. keylen 0 is the
-		 * unkeyed digest.
+		 * Key already split into two Boolean shares, only read. Both pointers
+		 * are required when keylen is not 0. A raw key uses
+		 * mp_crypto_blake2s_init_key(). keylen 0 is the unkeyed digest.
 		 */
 		mp_ret_t mp_crypto_blake2s_init_key_shares(mp_crypto_blake2s_t *ctx, const uint8_t *key0, const uint8_t *key1, unsigned int keylen);
 	#endif
@@ -120,15 +120,20 @@
 	#ifdef MP_CRYPTO_SCA
 		/**
 		 * End a keyed digest into two shares. out0[i] ^ out1[i] is digest byte i.
-		 * Both buffers are required; this call does not recombine. The two
-		 * buffers must not overlap. FALSE and nothing is written when the
-		 * context is dead or the generator has no entropy: the context is left
-		 * as it is. FALSE and the context is wiped when it is not keyed or
-		 * either buffer is missing. On success the context is wiped and stays dead.
+		 * Both buffers are required and must not overlap; this call does not
+		 * recombine. FALSE and nothing is written when the context is dead or
+		 * the generator has no entropy: the context is left as it is. FALSE
+		 * and the context is wiped when it is not keyed, either buffer is
+		 * missing, or the buffers overlap. On success the context is wiped
+		 * and stays dead.
 		 */
 		mp_ret_t mp_crypto_blake2s_final_shares(mp_crypto_blake2s_t *ctx, uint8_t out0[MP_CRYPTO_BLAKE2S_SIZE], uint8_t out1[MP_CRYPTO_BLAKE2S_SIZE]);
 	#endif
-	void mp_crypto_blake2s(const void *data, unsigned int size, uint8_t digest[MP_CRYPTO_BLAKE2S_SIZE]);
+	/**
+	 * One shot. FALSE, digest left untouched, when digest is missing, data is
+	 * missing for a non-zero size, or the 64-bit length would wrap.
+	 */
+	mp_ret_t mp_crypto_blake2s(const void *data, unsigned int size, uint8_t digest[MP_CRYPTO_BLAKE2S_SIZE]);
 
 	#if defined(SUPPORT_COMMON_CRYPTO_SELFTEST) && defined(MP_ARCH_BLAKE2S)
 		/** software digest for the self-test; the accelerator stays off */

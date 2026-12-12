@@ -46,12 +46,14 @@ mp_bool_t mp_crypto_selftest_blake2s(void) {
 	uint8_t dig[32];
 	mp_bool_t ok;
 
-	mp_crypto_blake2s("", 0, dig);
-	if(mp_crypto_selftest_equal(dig, _empty, 32) != YES) {
+	if(mp_crypto_blake2s("", 0, dig) != TRUE || mp_crypto_selftest_equal(dig, _empty, 32) != YES) {
 		memset(dig, 0, sizeof(dig));
 		return(NO);
 	}
-	mp_crypto_blake2s("abc", 3, dig);
+	if(mp_crypto_blake2s("abc", 3, dig) != TRUE) {
+		memset(dig, 0, sizeof(dig));
+		return(NO);
+	}
 	ok = mp_crypto_selftest_equal(dig, _abc, 32);
 	memset(dig, 0, sizeof(dig));
 	return(ok);
