@@ -40,10 +40,11 @@ byte arrives or the digest ends, so the last block can carry the final flag.
 With MP_CRYPTO_SCA a key makes the key block and the chaining value
 Boolean shares for every compression. Additions in G go through
 mp_crypto_mask_add; xor and rotations run on each share. update() takes
-a public message, which enters as (word, 0). update_secret() and
-update_shares() enter a secret message as shares, for a key derivation
-or any other secret input. final() recombines the digest because that
-is the MAC handed to the caller; final_shares() can leave it shared.
+a public message, which enters as (word, 0). update_secret() masks a
+secret message. update_shares() takes two shares and final_shares()
+writes two shares: neither call accepts a missing half. final() is the
+only call that recombines the digest, because that is the MAC handed
+to the caller. A shared key is read and not written back.
 Unkeyed hashing does not use the mask generator and cannot take a secret
 message: that call fails and the context dies. No entropy fails the
 keyed call and does not run the unmasked compression.
@@ -270,8 +271,8 @@ static void _blake2s_clear_mask(mp_crypto_blake2s_t *ctx) {
 	ctx->dead = 0;
 }
 
-/* key1 NULL: key0 is raw, one byte is masked at a time, never a whole key on the stack.
- * key1 set: both buffers are shares and are refreshed in place first. */
+/* key1 NULL: key0 is raw, one byte is masked at a time.
+ * key1 set: both buffers are shares. They are only read. */
 static void _blake2s_share_key_word(mp_crypto_mask_rng_t *rng, uint32_t out[2], const uint8_t *k0, const uint8_t *k1, unsigned int keylen, unsigned int word) {
 	unsigned int base = word << 2;
 	unsigned int b;
@@ -303,22 +304,7 @@ static void _blake2s_share_key_word(mp_crypto_mask_rng_t *rng, uint32_t out[2], 
 	MP_CRYPTO_MASK_PROBE(out[0]);
 }
 
-static void _blake2s_refresh_bytes(mp_crypto_mask_rng_t *rng, uint8_t *p0, uint8_t *p1, unsigned int n) {
-	unsigned int i;
-
-	for(i = 0; i < n; i++) {
-		uint32_t s[2];
-
-		s[0] = p0[i];
-		s[1] = p1[i];
-		mp_crypto_mask_refresh(rng, s);
-		p0[i] = (uint8_t)s[0];
-		p1[i] = (uint8_t)s[1];
-		mp_crypto_wipe(s, sizeof(s));
-	}
-}
-
-static mp_ret_t _blake2s_init_masked(mp_crypto_blake2s_t *ctx, uint8_t *key0, uint8_t *key1, unsigned int keylen) {
+static mp_ret_t _blake2s_init_masked(mp_crypto_blake2s_t *ctx, const uint8_t *key0, const uint8_t *key1, unsigned int keylen) {
 	mp_crypto_mask_rng_t rng;
 	uint32_t param;
 	int i;
@@ -328,8 +314,6 @@ static mp_ret_t _blake2s_init_masked(mp_crypto_blake2s_t *ctx, uint8_t *key0, ui
 		ctx->dead = 1;
 		return(FALSE);
 	}
-	if(key1)
-		_blake2s_refresh_bytes(&rng, key0, key1, keylen);
 	param = 0x01010000UL | ((uint32_t)keylen << 8) | MP_CRYPTO_BLAKE2S_SIZE;
 	for(i = 0; i < 8; i++) {
 		uint32_t w = _blake2s_iv[i];
@@ -435,8 +419,8 @@ static void _blake2s_soft_init(mp_crypto_blake2s_t *ctx, const uint8_t *key, uns
 	ctx->state[0] ^= 0x01010000UL | ((uint32_t)keylen << 8) | MP_CRYPTO_BLAKE2S_SIZE;
 	ctx->count = 0;
 	ctx->used = 0;
+	mp_crypto_wipe(ctx->block, sizeof(ctx->block));
 	if(keylen > 0) {
-		memset(ctx->block, 0, MP_CRYPTO_BLAKE2S_BLOCK);
 		memcpy(ctx->block, key, keylen);
 		ctx->used = MP_CRYPTO_BLAKE2S_BLOCK;
 	}
@@ -472,7 +456,7 @@ void mp_crypto_blake2s_init(mp_crypto_blake2s_t *ctx) {
  * @return FALSE when the key is rejected, or when MP_CRYPTO_SCA is on and the key cannot be shared
  */
 #ifdef MP_CRYPTO_SCA
-mp_ret_t mp_crypto_blake2s_init_key_shares(mp_crypto_blake2s_t *ctx, uint8_t *key0, uint8_t *key1, unsigned int keylen) {
+mp_ret_t mp_crypto_blake2s_init_key_shares(mp_crypto_blake2s_t *ctx, const uint8_t *key0, const uint8_t *key1, unsigned int keylen) {
 	if(keylen > MP_CRYPTO_BLAKE2S_KEY || (keylen > 0 && !key0)) {
 		_blake2s_kill(ctx);
 		return(FALSE);
@@ -492,8 +476,7 @@ mp_ret_t mp_crypto_blake2s_init_key_shares(mp_crypto_blake2s_t *ctx, uint8_t *ke
 
 mp_ret_t mp_crypto_blake2s_init_key(mp_crypto_blake2s_t *ctx, const void *key, unsigned int keylen) {
 #ifdef MP_CRYPTO_SCA
-	/* key1 NULL: key0 is not written, so the const buffer stays intact */
-	return(mp_crypto_blake2s_init_key_shares(ctx, (uint8_t *)key, NULL, keylen));
+	return(mp_crypto_blake2s_init_key_shares(ctx, (const uint8_t *)key, NULL, keylen));
 #else
 	if(keylen > MP_CRYPTO_BLAKE2S_KEY || (keylen > 0 && !key)) {
 		_blake2s_kill(ctx);
@@ -518,32 +501,39 @@ mp_ret_t mp_crypto_blake2s_init_key(mp_crypto_blake2s_t *ctx, const void *key, u
  * @param[in] ctx Context
  * @param[in] data Bytes
  * @param[in] size Number of bytes
- * @return FALSE when the context is dead, or a keyed digest has no entropy
+ * @return FALSE when the context is dead, data is missing for a non-zero
+ * size, or a keyed digest has no entropy. A missing buffer leaves the context unchanged.
  */
 #ifdef MP_CRYPTO_SCA
-static mp_ret_t _blake2s_secret_enter(mp_crypto_blake2s_t *ctx, const uint8_t *in0, const uint8_t *in1, unsigned int size, int secret) {
+mp_ret_t mp_crypto_blake2s_update_shares(mp_crypto_blake2s_t *ctx, const uint8_t *in0, const uint8_t *in1, unsigned int size) {
 	if(ctx->dead)
 		return(FALSE);
-	if(!ctx->keyed || (size > 0 && !in0)) {
+	if(!ctx->keyed || (size > 0 && (!in0 || !in1))) {
 		_blake2s_kill(ctx);
 		return(FALSE);
 	}
 	if(!size)
 		return(TRUE);
-	return(_blake2s_absorb(ctx, in0, in1, size, secret));
-}
-
-mp_ret_t mp_crypto_blake2s_update_shares(mp_crypto_blake2s_t *ctx, const uint8_t *in0, const uint8_t *in1, unsigned int size) {
-	return(_blake2s_secret_enter(ctx, in0, in1, size, 0));
+	return(_blake2s_absorb(ctx, in0, in1, size, 0));
 }
 
 mp_ret_t mp_crypto_blake2s_update_secret(mp_crypto_blake2s_t *ctx, const void *data, unsigned int size) {
-	return(_blake2s_secret_enter(ctx, data, NULL, size, 1));
+	if(ctx->dead)
+		return(FALSE);
+	if(!ctx->keyed || (size > 0 && !data)) {
+		_blake2s_kill(ctx);
+		return(FALSE);
+	}
+	if(!size)
+		return(TRUE);
+	return(_blake2s_absorb(ctx, data, NULL, size, 1));
 }
 #endif
 
 mp_ret_t mp_crypto_blake2s_update(mp_crypto_blake2s_t *ctx, const void *data, unsigned int size) {
 	if(ctx->dead)
+		return(FALSE);
+	if(size > 0 && !data)
 		return(FALSE);
 #ifdef MP_ARCH_BLAKE2S
 	if(ctx->onHardware) {
@@ -570,13 +560,14 @@ mp_ret_t mp_crypto_blake2s_update(mp_crypto_blake2s_t *ctx, const void *data, un
  *
  * @param[in] ctx Context
  * @param[out] digest MP_CRYPTO_BLAKE2S_SIZE bytes
- * @return FALSE when the context is dead, or a keyed digest has no entropy
+ * @return FALSE when the context is dead, digest is missing, or a keyed
+ * digest has no entropy. A missing digest leaves the context unchanged.
  */
 #ifdef MP_CRYPTO_SCA
 mp_ret_t mp_crypto_blake2s_final_shares(mp_crypto_blake2s_t *ctx, uint8_t out0[MP_CRYPTO_BLAKE2S_SIZE], uint8_t out1[MP_CRYPTO_BLAKE2S_SIZE]) {
 	if(ctx->dead)
 		return(FALSE);
-	if(!ctx->keyed || !out0) {
+	if(!ctx->keyed || !out0 || !out1) {
 		_blake2s_kill(ctx);
 		return(FALSE);
 	}
@@ -588,6 +579,8 @@ mp_ret_t mp_crypto_blake2s_final(mp_crypto_blake2s_t *ctx, uint8_t digest[MP_CRY
 	int i;
 
 	if(ctx->dead)
+		return(FALSE);
+	if(!digest)
 		return(FALSE);
 #ifdef MP_CRYPTO_SCA
 	if(ctx->keyed)
@@ -619,8 +612,11 @@ mp_ret_t mp_crypto_blake2s_final(mp_crypto_blake2s_t *ctx, uint8_t digest[MP_CRY
 void mp_crypto_blake2s(const void *data, unsigned int size, uint8_t digest[MP_CRYPTO_BLAKE2S_SIZE]) {
 	mp_crypto_blake2s_t ctx;
 
+	if(!digest)
+		return;
 	mp_crypto_blake2s_init(&ctx);
-	mp_crypto_blake2s_update(&ctx, data, size);
+	if(mp_crypto_blake2s_update(&ctx, data, size) != TRUE)
+		return;
 	mp_crypto_blake2s_final(&ctx, digest);
 }
 

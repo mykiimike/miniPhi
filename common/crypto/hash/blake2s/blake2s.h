@@ -85,46 +85,46 @@
 	#ifdef MP_CRYPTO_SCA
 		/**
 		 * Same as mp_crypto_blake2s_init_key(). key1 NULL means key0 is the raw
-		 * key, masked inside, and key0 is not written. A key that is already
-		 * two Boolean shares is refreshed in place: key0[i] ^ key1[i] stays
-		 * the key byte. keylen 0 is the unkeyed digest.
+		 * key, masked inside. Both buffers are only read. keylen 0 is the
+		 * unkeyed digest.
 		 */
-		mp_ret_t mp_crypto_blake2s_init_key_shares(mp_crypto_blake2s_t *ctx, uint8_t *key0, uint8_t *key1, unsigned int keylen);
+		mp_ret_t mp_crypto_blake2s_init_key_shares(mp_crypto_blake2s_t *ctx, const uint8_t *key0, const uint8_t *key1, unsigned int keylen);
 	#endif
 	/**
-	 * FALSE when the context is dead, or a keyed context has no entropy.
-	 * The context is left unchanged on an entropy failure. TRUE otherwise.
-	 * The bytes are public. A secret message uses mp_crypto_blake2s_update_secret().
+	 * FALSE when the context is dead, data is NULL and size is not 0, or a
+	 * keyed context has no entropy. The context is left unchanged in those
+	 * cases. TRUE otherwise. The bytes are public. A secret message uses
+	 * mp_crypto_blake2s_update_secret().
 	 */
 	mp_ret_t mp_crypto_blake2s_update(mp_crypto_blake2s_t *ctx, const void *data, unsigned int size);
 	#ifdef MP_CRYPTO_SCA
 		/**
-		 * Message shares on a keyed context. in1 NULL means the bytes are public.
-		 * FALSE, context unchanged, when the generator has no entropy.
-		 * FALSE and the context is wiped when it is not keyed or in0 is missing:
-		 * an unkeyed digest would absorb the secret in the clear.
+		 * Both shares of a message on a keyed context. in0 and in1 are required
+		 * when size is not 0. FALSE, context unchanged, when the generator has
+		 * no entropy. FALSE and the context is wiped when it is not keyed or
+		 * a share pointer is missing.
 		 */
 		mp_ret_t mp_crypto_blake2s_update_shares(mp_crypto_blake2s_t *ctx, const uint8_t *in0, const uint8_t *in1, unsigned int size);
 		/** Secret message bytes. Masked inside; data is not modified. Same failure rule as update_shares. */
 		mp_ret_t mp_crypto_blake2s_update_secret(mp_crypto_blake2s_t *ctx, const void *data, unsigned int size);
 	#endif
 	/**
-	 * FALSE when the context is dead, or a keyed context has no entropy;
-	 * digest is then left untouched. The digest of a successful keyed call
-	 * is recombined here because it is the MAC handed back to the caller.
-	 * TRUE otherwise. On success the context is wiped and stays dead, so a
-	 * later update or final returns FALSE and does not write another digest.
+	 * FALSE when the context is dead, digest is NULL, or a keyed context has
+	 * no entropy; digest is then left untouched. A missing digest leaves the
+	 * context usable. The digest of a successful keyed call is recombined
+	 * here because it is the MAC handed back to the caller. TRUE otherwise.
+	 * On success the context is wiped and stays dead, so a later update or
+	 * final returns FALSE and does not write another digest.
 	 */
 	mp_ret_t mp_crypto_blake2s_final(mp_crypto_blake2s_t *ctx, uint8_t digest[MP_CRYPTO_BLAKE2S_SIZE]);
 	#ifdef MP_CRYPTO_SCA
 		/**
-		 * End a keyed digest into two shares. out1 NULL unmasks into out0, same
-		 * as mp_crypto_blake2s_final(). out0[i] ^ out1[i] is digest byte i when
-		 * both are set, and the digest is not recombined. The two buffers must
-		 * not overlap. FALSE and nothing is written when the context is dead
-		 * or the generator has no entropy: the context is left as it is.
-		 * FALSE and the context is wiped when it is not keyed or out0 is missing.
-		 * On success the context is wiped and stays dead.
+		 * End a keyed digest into two shares. out0[i] ^ out1[i] is digest byte i.
+		 * Both buffers are required; this call does not recombine. The two
+		 * buffers must not overlap. FALSE and nothing is written when the
+		 * context is dead or the generator has no entropy: the context is left
+		 * as it is. FALSE and the context is wiped when it is not keyed or
+		 * either buffer is missing. On success the context is wiped and stays dead.
 		 */
 		mp_ret_t mp_crypto_blake2s_final_shares(mp_crypto_blake2s_t *ctx, uint8_t out0[MP_CRYPTO_BLAKE2S_SIZE], uint8_t out1[MP_CRYPTO_BLAKE2S_SIZE]);
 	#endif

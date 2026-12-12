@@ -151,7 +151,26 @@ int main(void) {
 			return(host_fail("blake2s zero key"));
 		if(mp_crypto_blake2s_final(&ctx, dig) != TRUE || !host_mem(dig, b2_at(0, 2), 32))
 			return(host_fail("blake2s zero key"));
-		host_invalid_n += 2;
+		memset(k32, 0xa5, sizeof(k32));
+		if(mp_crypto_blake2s_init_key(&ctx, k32, 32) != TRUE)
+			return(host_fail("blake2s reinit"));
+		mp_crypto_blake2s_init(&ctx);
+		for(i = 0; i < MP_CRYPTO_BLAKE2S_BLOCK; i++) {
+			if(ctx.block[i] != 0)
+				return(host_fail("blake2s reinit"));
+		}
+		if(mp_crypto_blake2s_final(&ctx, dig) != TRUE || !host_mem(dig, b2_at(0, 2), 32))
+			return(host_fail("blake2s reinit"));
+		mp_crypto_blake2s_init(&ctx);
+		if(mp_crypto_blake2s_update(&ctx, NULL, 4) != FALSE)
+			return(host_fail("blake2s null data"));
+		if(mp_crypto_blake2s_update(&ctx, "abc", 3) != TRUE)
+			return(host_fail("blake2s null data"));
+		if(mp_crypto_blake2s_final(&ctx, NULL) != FALSE)
+			return(host_fail("blake2s null digest"));
+		if(mp_crypto_blake2s_final(&ctx, dig) != TRUE || !host_mem(dig, b2_at(1, 2), 32))
+			return(host_fail("blake2s null digest"));
+		host_invalid_n += 4;
 		mp_crypto_wipe(k32, sizeof(k32));
 	}
 #ifdef MP_CRYPTO_SCA
@@ -208,9 +227,9 @@ int main(void) {
 				return(host_fail("blake2s shares raw"));
 			if(memcmp(k0, keyb, 32) != 0)
 				return(host_fail("blake2s shares raw"));
-			if(mp_crypto_blake2s_update_shares(&ctx, msg, NULL, 100) != TRUE)
+			if(mp_crypto_blake2s_update(&ctx, msg, 100) != TRUE || mp_crypto_blake2s_final(&ctx, dig2b) != TRUE)
 				return(host_fail("blake2s shares raw"));
-			if(mp_crypto_blake2s_final_shares(&ctx, dig2b, NULL) != TRUE || memcmp(dig, dig2b, 32) != 0)
+			if(memcmp(dig, dig2b, 32) != 0)
 				return(host_fail("blake2s shares raw"));
 			for(n = 0; n < 32; n++) {
 				k1[n] = (uint8_t)(n * 19u + 7u);
@@ -220,10 +239,14 @@ int main(void) {
 				m1[n] = (uint8_t)(0x5au + n);
 				m0[n] = (uint8_t)(msg[n] ^ m1[n]);
 			}
-			if(mp_crypto_blake2s_init_key_shares(&ctx, k0, k1, 32) != TRUE)
-				return(host_fail("blake2s shares split"));
-			for(n = 0; n < 32; n++) {
-				if((uint8_t)(k0[n] ^ k1[n]) != keyb[n])
+			{
+				uint8_t k0save[32], k1save[32];
+
+				memcpy(k0save, k0, 32);
+				memcpy(k1save, k1, 32);
+				if(mp_crypto_blake2s_init_key_shares(&ctx, k0, k1, 32) != TRUE)
+					return(host_fail("blake2s shares split"));
+				if(memcmp(k0, k0save, 32) != 0 || memcmp(k1, k1save, 32) != 0)
 					return(host_fail("blake2s shares split"));
 			}
 			if(mp_crypto_blake2s_update_shares(&ctx, m0, m1, 64) != TRUE)
@@ -261,10 +284,19 @@ int main(void) {
 				return(host_fail("blake2s shares null"));
 			if(mp_crypto_blake2s_init_key(&ctx, keyb, 32) != TRUE)
 				return(host_fail("blake2s shares null out"));
-			if(mp_crypto_blake2s_final_shares(&ctx, NULL, s1) != FALSE)
+			if(mp_crypto_blake2s_update(&ctx, msg, 8) != TRUE)
+				return(host_fail("blake2s shares null out"));
+			memset(held, 0xa5, sizeof(held));
+			if(mp_crypto_blake2s_final_shares(&ctx, held, NULL) != FALSE || held[0] != 0xa5)
 				return(host_fail("blake2s shares null out"));
 			if(mp_crypto_blake2s_final(&ctx, held) != FALSE || held[0] != 0xa5)
 				return(host_fail("blake2s shares null out"));
+			if(mp_crypto_blake2s_init_key(&ctx, keyb, 32) != TRUE)
+				return(host_fail("blake2s shares public"));
+			if(mp_crypto_blake2s_update_shares(&ctx, msg, NULL, 8) != FALSE)
+				return(host_fail("blake2s shares public"));
+			if(mp_crypto_blake2s_final(&ctx, held) != FALSE || held[0] != 0xa5)
+				return(host_fail("blake2s shares public"));
 			host_invalid_n += 3;
 			mp_crypto_wipe(keyb, sizeof(keyb));
 			mp_crypto_wipe(k0, sizeof(k0));
