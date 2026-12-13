@@ -59,6 +59,26 @@
 	}
 #endif
 
+	/** Both halves of a 64-bit word, each through mp_ct_barrier(). */
+	static inline uint64_t mp_ct_barrier64(uint64_t x) {
+		uint32_t lo = mp_ct_barrier((uint32_t)x);
+		uint32_t hi = mp_ct_barrier((uint32_t)(x >> 32));
+
+		return(((uint64_t)hi << 32) | lo);
+	}
+
+	/** Little-endian 32 bits at p. p need not be aligned. */
+	static inline uint32_t mp_ct_load32(const uint8_t *p) {
+		return((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+	}
+
+	static inline void mp_ct_store32(uint8_t *p, uint32_t w) {
+		p[0] = (uint8_t)w;
+		p[1] = (uint8_t)(w >> 8);
+		p[2] = (uint8_t)(w >> 16);
+		p[3] = (uint8_t)(w >> 24);
+	}
+
 	/**
 	 * A secret-derived value the protocol publishes: a tag check, a
 	 * rejection decision, a signature field. No code in the firmware; the

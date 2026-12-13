@@ -115,5 +115,17 @@ int main(void) {
 			return(host_fail("ct wipe"));
 	mp_crypto_wipe(NULL, 0);
 	mp_crypto_wipe(c, 0);
+	for(i = 0; i < 32; i++) {
+		uint8_t raw[7];
+		uint32_t w = 0xA5A5A5A5u ^ (i * 0x01020304u);
+		uint64_t wide = ((uint64_t)w << 32) | (w ^ 0xFFFFFFFFu);
+
+		memset(raw, 0, sizeof(raw));
+		mp_ct_store32(raw + (i & 3u), w);
+		if(mp_ct_load32(raw + (i & 3u)) != w)
+			return(host_fail("ct load32"));
+		if(mp_ct_barrier64(wide) != wide)
+			return(host_fail("ct barrier64"));
+	}
 	return(0);
 }

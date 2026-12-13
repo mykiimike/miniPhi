@@ -101,6 +101,7 @@ function isBarrier(frame) {
 		return false
 	const func = frame.func || ""
 	return func === "mp_ct_barrier" || func.startsWith("mp_ct_barrier.")
+		|| func === "mp_ct_barrier64" || func.startsWith("mp_ct_barrier64.")
 }
 
 function place(frame) {
