@@ -216,6 +216,10 @@ static void _sca_expand_dk(mp_crypto_mask_rng_t *rng, const uint8_t *dk0, const 
 	_sca_shake_open(&ctx, rng, dk0, dk1, 32, -1);
 	_sca_squeeze(&ctx, rng, _sca_rnd[0], _sca_rnd[1], nbytes);
 	mp_crypto_mask_keccak_wipe(&ctx);
+#ifdef MP_HOST_TEST
+	if(_hqc_test_stream(_sca_rnd[0], nbytes))
+		memset(_sca_rnd[1], 0, nbytes);
+#endif
 }
 
 static void _sca_encrypt_fix(mp_crypto_mask_rng_t *rng, const uint8_t *m0, const uint8_t *m1, const uint8_t *ek, const uint8_t *th0, const uint8_t *th1, uint8_t *opened, const uint8_t *ct, uint32_t diff[2]) {
@@ -266,17 +270,22 @@ static void _sca_encrypt_fix(mp_crypto_mask_rng_t *rng, const uint8_t *m0, const
 	}
 }
 
-static void _sca_fill_ek(mp_crypto_mask_rng_t *rng, const uint8_t *seed0, const uint8_t *seed1, uint8_t *ek) {
+static mp_ret_t _sca_fill_ek(mp_crypto_mask_rng_t *rng, const uint8_t *seed0, const uint8_t *seed1, uint8_t *ek) {
 	uint8_t p0[32], p1[32], d0[64], d1[64];
-	uint32_t used[2];
+	uint32_t used[2], by[2], bx[2], fail[2], bad;
 	unsigned i;
 
 	_sca_seeds(rng, seed0, seed1, p0, p1, 0, 0);
 	_sca_hash_i(rng, d0, d1, p0, p1, 64);
-	_sca_open_bytes(ek, d0 + 32, d1 + 32, 32);
 	_sca_expand_dk(rng, d0, d1, _SCA_STREAM);
-	_sca_sample1(rng, _v0, _v1, _sca_rnd[0], _sca_rnd[1], _SCA_STREAM, 0, used);
-	_sca_sample1(rng, _v2, _v3, _sca_rnd[0], _sca_rnd[1], _SCA_STREAM, used, 0);
+	_sca_sample1(rng, _v0, _v1, _sca_rnd[0], _sca_rnd[1], _SCA_STREAM, 0, used, by);
+	_sca_sample1(rng, _v2, _v3, _sca_rnd[0], _sca_rnd[1], _SCA_STREAM, used, 0, bx);
+	mp_crypto_mask_or(rng, fail, by, bx);
+	/* Only the combined key generation status is public. */
+	bad = mp_ct_public((fail[0] ^ fail[1]) & 1u);
+	if(bad)
+		goto done;
+	_sca_open_bytes(ek, d0 + 32, d1 + 32, 32);
 	_xof_init(ek, 32);
 	_random(_ext);
 	_sca_mul_pair(rng, _sca_s0, _sca_s1, _ext, _v0, _v1);
@@ -290,11 +299,16 @@ static void _sca_fill_ek(mp_crypto_mask_rng_t *rng, const uint8_t *seed0, const 
 	_sca_s1[_NW - 1] &= (uint64_t)_RED;
 	_sca_open_poly(ek + 32, _VEC_N, _sca_s0, _sca_s1);
 	mp_ct_public_mem(ek, MP_CRYPTO_HQC_PUB);
+done:
 	mp_crypto_wipe(p0, sizeof(p0));
 	mp_crypto_wipe(p1, sizeof(p1));
 	mp_crypto_wipe(d0, sizeof(d0));
 	mp_crypto_wipe(d1, sizeof(d1));
 	mp_crypto_wipe(used, sizeof(used));
+	mp_crypto_wipe(by, sizeof(by));
+	mp_crypto_wipe(bx, sizeof(bx));
+	mp_crypto_wipe(fail, sizeof(fail));
+	return(bad ? FALSE : TRUE);
 }
 
 static void _sca_store_key(uint8_t *dst, const uint8_t *seed0, const uint8_t *seed1, const uint8_t *ek) {
@@ -309,27 +323,34 @@ static void _sca_store_key(uint8_t *dst, const uint8_t *seed0, const uint8_t *se
 	mp_crypto_mask_gap(fresh, sizeof(fresh));
 }
 
-static mp_ret_t _hqc_keypair_sca(const void *seed, unsigned int seedlen, void *priv, void *pub) {
+static mp_ret_t _sca_key_from_seed(const void *seed, uint8_t *sk, uint8_t *pk) {
 	mp_crypto_mask_rng_t rng;
 	uint8_t seed0[32], seed1[32];
-	uint8_t *sk = priv;
-	uint8_t *pk = pub;
+	mp_ret_t ret;
 
-	if(!seed || !priv || !pub || seedlen < MP_CRYPTO_HQC_SEED)
-		return(FALSE);
 	if(mp_crypto_mask_start(&rng) != TRUE)
 		return(FALSE);
 	_sca_split(&rng, seed0, seed1, seed, 32);
-	_sca_fill_ek(&rng, seed0, seed1, pk);
-	mp_crypto_mask_refresh_bytes(&rng, seed0, seed1, 32);
-	_sca_store_key(sk, seed0, seed1, pk);
-	mp_ct_public_mem(sk + _OFF_EK, MP_CRYPTO_HQC_PUB);
+	ret = _sca_fill_ek(&rng, seed0, seed1, _bytes);
+	if(ret == TRUE) {
+		mp_crypto_mask_refresh_bytes(&rng, seed0, seed1, 32);
+		_sca_store_key(sk, seed0, seed1, _bytes);
+		mp_ct_public_mem(sk + _OFF_EK, MP_CRYPTO_HQC_PUB);
+		if(pk)
+			memcpy(pk, _bytes, MP_CRYPTO_HQC_PUB);
+	}
 	mp_crypto_wipe(seed0, sizeof(seed0));
 	mp_crypto_wipe(seed1, sizeof(seed1));
 	_sca_wipe_bufs();
 	_wipe();
 	mp_crypto_mask_stop(&rng);
-	return(TRUE);
+	return(ret);
+}
+
+static mp_ret_t _hqc_keypair_sca(const void *seed, unsigned int seedlen, void *priv, void *pub) {
+	if(!seed || !priv || !pub || seedlen < MP_CRYPTO_HQC_SEED)
+		return(FALSE);
+	return(_sca_key_from_seed(seed, priv, pub));
 }
 
 #if MP_CRYPTO_SCA_ENCAPS
@@ -419,7 +440,7 @@ static mp_bool_t _hqc_decaps_sca(void *priv, void *priv_out, const void *ct, uns
 	_sca_seeds(&rng, seed0, seed1, p0, p1, g0, g1);
 	_sca_hash_i(&rng, dk0, dk1, p0, p1, 32);
 	_sca_expand_dk(&rng, dk0, dk1, _TRIALS * 3u);
-	_sca_sample1(&rng, _v0, _v1, _sca_rnd[0], _sca_rnd[1], _TRIALS * 3u, 0, 0);
+	_sca_sample1(&rng, _v0, _v1, _sca_rnd[0], _sca_rnd[1], _TRIALS * 3u, 0, 0, diff);
 	_load(_ext, in, _VEC_N);
 	_sca_mul_pair(&rng, _sca_s0, _sca_s1, _ext, _v0, _v1);
 	_sca_trunc_pair(_sca_s0, _sca_s1);
@@ -429,14 +450,12 @@ static mp_bool_t _hqc_decaps_sca(void *priv, void *priv_out, const void *ct, uns
 	_sca_decode(&rng, m0, m1, _sca_s0, _sca_s1);
 	_hash_h(H, ek);
 	_sca_hash_g(&rng, k0, k1, th0, th1, H, m0, m1, salt);
-	diff[0] = 0;
-	diff[1] = 0;
 	_sca_encrypt_fix(&rng, m0, m1, ek, th0, th1, 0, in, diff);
 	mp_crypto_mask_nz_mask(&rng, sel, diff);
 	_sca_hash_j(&rng, b0, b1, H, g0, g1, in, in + _VEC_N, salt);
 	_sca_select32(&rng, o0, o1, b0, b1, k0, k1, sel);
 	_sca_open_bytes(ss, o0, o1, 32);
-	if(priv_out && priv_out != priv)
+	if(priv_out)
 		_sca_store_key(priv_out, seed0, seed1, ek);
 	else
 		_sca_store_key(sk, seed0, seed1, 0);
@@ -470,29 +489,14 @@ static mp_bool_t _hqc_decaps_sca(void *priv, void *priv_out, const void *ct, uns
 
 mp_ret_t mp_crypto_hqc_priv_import(void *priv, unsigned int privsize, const void *plain, unsigned int plainlen) {
 	mp_crypto_lock_t key;
-	mp_crypto_mask_rng_t rng;
-	uint8_t seed0[32], seed1[32];
-	uint8_t *sk = priv;
+	mp_ret_t ret;
 
 	if(!priv || !plain || privsize < MP_CRYPTO_HQC_PRIV || plainlen < MP_CRYPTO_HQC_PRIV_PLAIN)
 		return(FALSE);
 	key = mp_crypto_lock();
-	if(mp_crypto_mask_start(&rng) != TRUE) {
-		mp_crypto_unlock(key);
-		return(FALSE);
-	}
-	_sca_split(&rng, seed0, seed1, plain, 32);
-	_sca_fill_ek(&rng, seed0, seed1, _bytes);
-	mp_crypto_mask_refresh_bytes(&rng, seed0, seed1, 32);
-	_sca_store_key(sk, seed0, seed1, _bytes);
-	mp_ct_public_mem(sk + _OFF_EK, MP_CRYPTO_HQC_PUB);
-	mp_crypto_wipe(seed0, sizeof(seed0));
-	mp_crypto_wipe(seed1, sizeof(seed1));
-	_sca_wipe_bufs();
-	_wipe();
-	mp_crypto_mask_stop(&rng);
+	ret = _sca_key_from_seed(plain, priv, 0);
 	mp_crypto_unlock(key);
-	return(TRUE);
+	return(ret);
 }
 
 mp_ret_t mp_crypto_hqc_priv_export(const void *priv, unsigned int privlen, void *plain, unsigned int plainsize) {

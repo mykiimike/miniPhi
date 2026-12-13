@@ -1,9 +1,10 @@
 /* cttaint-sca */
-/* HQC decaps. Keygen, encaps and encaps_rng run on clean seeds. The
+/* HQC decaps. Setup, encaps and encaps_rng run on clean seeds. The
  * decapsulation key is then poisoned. Unmasked, the stored key is seed_kem.
  * Masked, only the two shares of seed_kem are poisoned; the ek cache is
  * public. Decapsulation of both ciphertexts and the out-of-place copy
- * run. The shared secret stays secret. */
+ * run. The shared secret stays secret. Keygen on a poisoned seed exposes
+ * the aggregate status, not the rejection count or the offset of x. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -70,5 +71,10 @@ int main(void) {
 	ct_use(back, sizeof(back));
 	mp_crypto_hqc_decaps_to(priv, sizeof(priv), priv2, sizeof(priv2), ct, sizeof(ct), back, sizeof(back));
 	ct_use(back, sizeof(back));
+	ct_poison(seed, sizeof(seed));
+	if(mp_crypto_hqc_keypair(seed, sizeof(seed), priv2, sizeof(priv2), pub, sizeof(pub)) != TRUE) {
+		fprintf(stderr, "hqc tainted keypair failed\n");
+		return(2);
+	}
 	return(0);
 }

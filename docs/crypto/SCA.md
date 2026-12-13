@@ -128,6 +128,20 @@ masked SHA-256, SHA-384 and SHA-512 (`mp_crypto_mask_sha256_*`,
 module with a secret input uses those, not the unmasked hash, when the
 setting is on.
 
+HQC budgets `4*omega` candidates per secret support (`y`, then `x`) and
+always runs all trials. In the ideal SHAKE stream model,
+with `j < omega` distinct positions accepted, the conditional rejection
+probability per trial is `(2^24 - T + j*(T/n)) / 2^24`, where `T` is the
+rejection threshold and `n` the vector length. It is below `1/128` for all
+three parameter sets. Exhaustion requires at least `3*omega+1` rejections,
+so a union bound over subsets of trials gives probability at most
+`2^(4*omega) * (1/128)^(3*omega+1) = 2^(-17*omega-7)` per support.
+Key generation and masked import return failure without publishing a key
+if either support is exhausted; only their combined status is public.
+Decapsulation combines exhaustion with the ciphertext check and selects
+the implicit-rejection secret without opening the exhaustion bit, the
+acceptance count, or the offset of `x`.
+
 ## 3. Hardware hooks
 
 A hook such as `MP_ARCH_AES`, `MP_ARCH_SHA256` or `MP_ARCH_HMAC` stays on

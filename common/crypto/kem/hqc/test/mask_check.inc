@@ -29,11 +29,14 @@ static mp_bool_t _sca_algebra_ok(void) {
 	mp_crypto_mask_rng_t rng;
 	uint8_t msg[32], m0[32], m1[32], back0[32], back1[32], refm[32];
 	uint8_t seed[32];
-	uint32_t pos[4], start[2], used[2];
+	uint32_t pos[4], start[2], used[2], bad[2];
 	uint32_t mix = 0xA5A5A5A5u;
 	unsigned i, base;
 	mp_bool_t ok = NO;
 
+	for(i = 0; i < 64u; i++)
+		if(_onehot_pub(i) != (UINT64_C(1) << i))
+			return(NO);
 	if(mp_crypto_mask_start(&rng) != TRUE)
 		return(NO);
 	for(i = 0; i < 32u; i++)
@@ -61,12 +64,13 @@ static mp_bool_t _sca_algebra_ok(void) {
 	}
 	_xof_init(seed, 32);
 	_squeeze(_samp, sizeof(_samp));
-	base = _take1(_sup, _OMEGA, _samp);
+	if(_take1(_sup, _OMEGA, _samp, &base))
+		goto done;
 	memset(_v0, 0, sizeof(_v0));
 	_xor_support(_v0, _sup, _OMEGA);
 	memset(_bytes2, 0, sizeof(_samp));
-	_sca_sample1(&rng, _v1, _v2, _samp, _bytes2, sizeof(_samp), 0, used);
-	if(_sca_vec_eq(_v0, _v1, _v2) != YES || (used[0] ^ used[1]) != base) {
+	_sca_sample1(&rng, _v1, _v2, _samp, _bytes2, sizeof(_samp), 0, used, bad);
+	if(_sca_vec_eq(_v0, _v1, _v2) != YES || (used[0] ^ used[1]) != base || (bad[0] ^ bad[1])) {
 		mp_printk("HQC SCA algebra: support1 y\n");
 		goto done;
 	}
@@ -76,19 +80,20 @@ static mp_bool_t _sca_algebra_ok(void) {
 		_bytes[i] = (uint8_t)(_samp[i] ^ m);
 		_bytes2[i] = m;
 	}
-	_sca_sample1(&rng, _v1, _v2, _bytes, _bytes2, sizeof(_samp), 0, used);
-	if(_sca_vec_eq(_v0, _v1, _v2) != YES || (used[0] ^ used[1]) != base) {
+	_sca_sample1(&rng, _v1, _v2, _bytes, _bytes2, sizeof(_samp), 0, used, bad);
+	if(_sca_vec_eq(_v0, _v1, _v2) != YES || (used[0] ^ used[1]) != base || (bad[0] ^ bad[1])) {
 		mp_printk("HQC SCA algebra: support1 y shares\n");
 		goto done;
 	}
-	_take1_from(_sup2, _OMEGA, _samp, sizeof(_samp), base);
+	if(_take1_from(_sup2, _OMEGA, _samp, sizeof(_samp), base))
+		goto done;
 	memset(_v0, 0, sizeof(_v0));
 	_xor_support(_v0, _sup2, _OMEGA);
 	start[0] = base;
 	start[1] = 0;
 	memset(_bytes2, 0, sizeof(_samp));
-	_sca_sample1(&rng, _v1, _v2, _samp, _bytes2, sizeof(_samp), start, 0);
-	if(_sca_vec_eq(_v0, _v1, _v2) != YES) {
+	_sca_sample1(&rng, _v1, _v2, _samp, _bytes2, sizeof(_samp), start, 0, bad);
+	if(_sca_vec_eq(_v0, _v1, _v2) != YES || (bad[0] ^ bad[1])) {
 		mp_printk("HQC SCA algebra: support1 x\n");
 		goto done;
 	}
@@ -100,8 +105,8 @@ static mp_bool_t _sca_algebra_ok(void) {
 		_bytes[i] = (uint8_t)(_samp[i] ^ m);
 		_bytes2[i] = m;
 	}
-	_sca_sample1(&rng, _v1, _v2, _bytes, _bytes2, sizeof(_samp), start, 0);
-	if(_sca_vec_eq(_v0, _v1, _v2) != YES) {
+	_sca_sample1(&rng, _v1, _v2, _bytes, _bytes2, sizeof(_samp), start, 0, bad);
+	if(_sca_vec_eq(_v0, _v1, _v2) != YES || (bad[0] ^ bad[1])) {
 		mp_printk("HQC SCA algebra: support1 x shares\n");
 		goto done;
 	}

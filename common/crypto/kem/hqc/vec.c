@@ -189,8 +189,8 @@ static void _accept_one(uint32_t *support, unsigned weight, unsigned *i, uint32_
 	*i += accept;
 }
 
-/** Returns the number of XOF bytes this vector consumed. */
-static unsigned _take1(uint32_t *support, unsigned weight, const uint8_t *buf) {
+/** Returns 1 on exhaustion. used_out receives the secret byte offset of x. */
+static uint32_t _take1(uint32_t *support, unsigned weight, const uint8_t *buf, unsigned *used_out) {
 	unsigned t, i = 0, used = 0;
 
 	memset(support, 0, weight * sizeof(uint32_t));
@@ -204,10 +204,12 @@ static unsigned _take1(uint32_t *support, unsigned weight, const uint8_t *buf) {
 		_accept_one(support, weight, &i, candidate, live);
 		used += live;
 	}
-	return(3u * used);
+	if(used_out)
+		*used_out = 3u * used;
+	return(1u ^ _eq32(i, weight));
 }
 
-static void _take1_from(uint32_t *support, unsigned weight, const uint8_t *buf, unsigned n, unsigned base) {
+static uint32_t _take1_from(uint32_t *support, unsigned weight, const uint8_t *buf, unsigned n, unsigned base) {
 	unsigned t, i = 0;
 
 	memset(support, 0, weight * sizeof(uint32_t));
@@ -224,6 +226,7 @@ static void _take1_from(uint32_t *support, unsigned weight, const uint8_t *buf, 
 		base += 3u & (0u - live);
 		mp_crypto_wipe(rnd, sizeof(rnd));
 	}
+	return(1u ^ _eq32(i, weight));
 }
 
 static void _support2(uint32_t *support, unsigned weight) {

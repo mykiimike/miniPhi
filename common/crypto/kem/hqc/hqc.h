@@ -142,10 +142,11 @@
 	 */
 	/**
 	 * Key pair from seed_kem, MP_CRYPTO_HQC_SEED bytes. The public key is
-	 * seed_ek || s. The private key is seed_kem. FALSE when the seed is
-	 * shorter than that. With MP_CRYPTO_SCA the stored private key is two
-	 * 32-byte shares of seed_kem followed by the public key, and the call
-	 * is the masked key generation. Export returns the 32-byte seed_kem.
+	 * seed_ek || s. The private key is seed_kem. Invalid arguments,
+	 * exhaustion of the fixed sampling budget or unavailable masks return
+	 * FALSE without writing either key. With MP_CRYPTO_SCA the stored
+	 * private key is two 32-byte shares of seed_kem followed by the public
+	 * key. Export returns the 32-byte seed_kem.
 	 */
 	mp_ret_t mp_crypto_hqc_keypair(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize);
 	/**
@@ -162,21 +163,24 @@
 	unsigned int mp_crypto_hqc_encaps_rng(const void *pub, unsigned int publen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/**
 	 * YES when ctlen is the ciphertext length. A rejected ciphertext still
-	 * writes a shared secret, the output of J. With MP_CRYPTO_SCA, priv is
-	 * the masked layout. NO, and ss is left untouched, when a length is wrong.
+	 * writes a shared secret, the output of J. Exhaustion while regenerating
+	 * a support also selects J, without changing the return status.
+	 * With MP_CRYPTO_SCA, priv is in the masked layout. NO, and ss is left
+	 * untouched, on invalid arguments or when the mask generator fails.
 	 */
 	mp_bool_t mp_crypto_hqc_decaps(void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	/**
-	 * Decapsulate and write the private key to priv_out. priv is only read.
-	 * Without MP_CRYPTO_SCA, priv_out receives a copy of priv. NO, and
-	 * neither ss nor priv_out is written, when a length is wrong.
+	 * As mp_crypto_hqc_decaps(), but priv is only read and the key is
+	 * written to priv_out (an unchanged copy without MP_CRYPTO_SCA).
+	 * The used ranges of priv, priv_out and ss must be pairwise disjoint.
+	 * Overlap returns NO and neither output is written.
 	 */
 	mp_bool_t mp_crypto_hqc_decaps_to(void *priv, unsigned int privlen, void *priv_out, unsigned int privoutsize, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 #ifdef MP_CRYPTO_SCA
 	/**
 	 * Standard private key (MP_CRYPTO_HQC_PRIV_PLAIN bytes) into the masked
-	 * layout. FALSE, and priv untouched, when a length is wrong or the mask
-	 * generator has no entropy.
+	 * layout. FALSE, and priv untouched, when an argument is invalid, the
+	 * fixed sampling budget is exhausted or the mask generator has no entropy.
 	 */
 	mp_ret_t mp_crypto_hqc_priv_import(void *priv, unsigned int privsize, const void *plain, unsigned int plainlen);
 	/**

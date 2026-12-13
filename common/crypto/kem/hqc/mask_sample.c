@@ -4,9 +4,9 @@ static uint64_t _onehot_pub(unsigned b) {
 	uint32_t lo = 0, hi = 0;
 
 	if(b < 32u)
-		lo = 1u << b;
+		lo = UINT32_C(1) << b;
 	else
-		hi = 1u << (b - 32u);
+		hi = UINT32_C(1) << (b - 32u);
 	return((uint64_t)lo | ((uint64_t)hi << 32));
 }
 
@@ -260,7 +260,9 @@ static void _sca_sample(mp_crypto_mask_rng_t *rng, const uint8_t *rnd0, const ui
 	mp_crypto_wipe(sup, sizeof(sup));
 }
 
-static void _sca_sample1(mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, const uint8_t *b0, const uint8_t *b1, unsigned nbytes, const uint32_t *start, uint32_t *used_out) {
+/* bad receives Boolean shares of an all-ones mask on exhaustion. */
+static void _sca_sample1(mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, const uint8_t *b0, const uint8_t *b1, unsigned nbytes, const uint32_t *start, uint32_t *used_out, uint32_t bad[2]) {
+	const uint32_t weight[2] = { _OMEGA, 0 };
 	uint32_t sup[MP_CRYPTO_HQC_OMEGA][2];
 	uint32_t valid[MP_CRYPTO_HQC_OMEGA][2];
 	uint32_t acc[2], used[2];
@@ -294,6 +296,8 @@ static void _sca_sample1(mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, 
 		mp_crypto_mask_gap(0, 0);
 		used_out[1] = used[1];
 	}
+	mp_crypto_mask_eq_mask(rng, bad, acc, weight);
+	bad[0] = ~bad[0];
 	mp_crypto_wipe(sup, sizeof(sup));
 	mp_crypto_wipe(valid, sizeof(valid));
 	mp_crypto_wipe(acc, sizeof(acc));

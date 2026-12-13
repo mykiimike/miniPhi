@@ -71,7 +71,8 @@ splits with a branch. Field multiplication is bit-serial over GF(2^8) with
 reduction polynomial 0x11B. The exponent table is the powers of 3 and is
 indexed only by public exponents. Rejection sampling of x and y always
 reads 4*omega candidates, so the number of squeezes does not depend on the
-seed; a seed that rejects more than that is outside this implementation.
+seed. Exhaustion fails key generation and triggers implicit rejection
+when regenerating a support during decapsulation.
 Encryption sampling, the Reed-Solomon decoder and the Reed-Muller decoder
 also run a fixed number of steps. The Reed-Muller peak sets bit 7 only when
 the peak value is strictly positive. The scratch is shared, so one operation
@@ -119,16 +120,50 @@ static void _wipe(void) {
 
 #include "vec.c"
 
-static void _pke_keygen(uint8_t *ek, const uint8_t seed_pke[32], uint8_t seed_dk[32]) {
+#ifdef MP_HOST_TEST
+/* Only host tests may replace the rejection stream. */
+static enum {
+	_HQC_EXHAUST_NONE, _HQC_EXHAUST_Y, _HQC_EXHAUST_X, _HQC_EXHAUST_DECRYPT
+} _hqc_test_exhaust;
+
+static int _hqc_test_stream(uint8_t *buf, unsigned n) {
+	unsigned i, accepted;
+
+	if(_hqc_test_exhaust == _HQC_EXHAUST_NONE || (_hqc_test_exhaust == _HQC_EXHAUST_DECRYPT && n == sizeof(_samp)))
+		return(0);
+	accepted = _OMEGA - 1u + (_hqc_test_exhaust == _HQC_EXHAUST_X);
+	memset(buf, 0xff, n);
+	for(i = 0; i < accepted; i++) {
+		buf[3u * i] = (uint8_t)i;
+		buf[3u * i + 1u] = 0;
+		buf[3u * i + 2u] = 0;
+	}
+	if(_hqc_test_exhaust == _HQC_EXHAUST_Y && n == sizeof(_samp)) {
+		buf += 3u * _TRIALS;
+		for(i = 0; i < _OMEGA; i++) {
+			buf[3u * i] = (uint8_t)i;
+			buf[3u * i + 1u] = 0;
+			buf[3u * i + 2u] = 0;
+		}
+	}
+	return(1);
+}
+#endif
+
+static uint32_t _pke_keygen(uint8_t *ek, const uint8_t seed_pke[32], uint8_t seed_dk[32]) {
 	uint8_t ikm[64];
+	uint32_t bad;
 	unsigned base;
 
 	_hash_i(ikm, seed_pke);
 	memcpy(seed_dk, ikm, 32);
 	_xof_init(ikm, 32);
 	_squeeze(_samp, sizeof(_samp));
-	base = _take1(_sup, _OMEGA, _samp);
-	_take1_from(_sup2, _OMEGA, _samp, sizeof(_samp), base);
+#ifdef MP_HOST_TEST
+	_hqc_test_stream(_samp, sizeof(_samp));
+#endif
+	bad = _take1(_sup, _OMEGA, _samp, &base);
+	bad |= _take1_from(_sup2, _OMEGA, _samp, sizeof(_samp), base);
 	memset(_v2, 0, _NW * 8u);
 	_xor_support(_v2, _sup, _OMEGA);
 	memset(_v3, 0, _NW * 8u);
@@ -140,6 +175,7 @@ static void _pke_keygen(uint8_t *ek, const uint8_t seed_pke[32], uint8_t seed_dk
 	memcpy(ek, ikm + 32, 32);
 	_store(ek + 32, _VEC_N, _v1);
 	mp_crypto_wipe(ikm, sizeof(ikm));
+	return(bad);
 }
 
 static void _pke_encrypt(uint8_t *uv, const uint8_t *m, const uint8_t theta[32], const uint8_t *ek) {
@@ -161,18 +197,24 @@ static void _pke_encrypt(uint8_t *uv, const uint8_t *m, const uint8_t theta[32],
 	_store(uv + _VEC_N, _VEC_N1N2, _v1);
 }
 
-static void _pke_decrypt(uint8_t *m, const uint8_t seed_dk[32], const uint8_t *ct) {
+static uint32_t _pke_decrypt(uint8_t *m, const uint8_t seed_dk[32], const uint8_t *ct) {
+	uint32_t bad;
+
 	_load(_v0, ct, _VEC_N);
 	_load(_v1, ct + _VEC_N, _VEC_N1N2);
 	_xof_init(seed_dk, 32);
 	_squeeze(_samp, _TRIALS * 3u);
-	_take1(_sup, _OMEGA, _samp);
+#ifdef MP_HOST_TEST
+	_hqc_test_stream(_samp, _TRIALS * 3u);
+#endif
+	bad = _take1(_sup, _OMEGA, _samp, 0);
 	memset(_v2, 0, _NW * 8u);
 	_xor_support(_v2, _sup, _OMEGA);
 	_mul(_v2, _v0, _sup, _OMEGA);
 	_trunc(_v2);
 	_xor_words(_v2, _v2, _v1, _N1N2W);
 	_code_decode(m, _v2);
+	return(bad);
 }
 
 static uint8_t _neq(const uint8_t *a, const uint8_t *b, unsigned n) {
@@ -192,17 +234,21 @@ static mp_ret_t _hqc_keypair_locked(const void *seed, unsigned int seedlen, void
 	uint8_t *pk = pub;
 	uint8_t *sk = priv;
 	uint8_t seed_pke[32], seed_dk[32];
+	uint32_t bad;
 
 	if(!seed || !priv || !pub || seedlen < MP_CRYPTO_HQC_SEED)
 		return(FALSE);
 	_xof_dom(in, 32, (uint8_t)_K);
 	_squeeze(seed_pke, 32);
-	_pke_keygen(pk, seed_pke, seed_dk);
-	memcpy(sk, in, 32);
+	bad = mp_ct_public(_pke_keygen(_bytes, seed_pke, seed_dk));
+	if(bad == 0) {
+		memcpy(pk, _bytes, MP_CRYPTO_HQC_PUB);
+		memcpy(sk, in, 32);
+	}
 	mp_crypto_wipe(seed_pke, sizeof(seed_pke));
 	mp_crypto_wipe(seed_dk, sizeof(seed_dk));
 	_wipe();
-	return(TRUE);
+	return(bad == 0 ? TRUE : FALSE);
 }
 
 /**
@@ -213,7 +259,7 @@ static mp_ret_t _hqc_keypair_locked(const void *seed, unsigned int seedlen, void
  * @param[in] privsize Bytes available at priv, at least MP_CRYPTO_HQC_PRIV
  * @param[out] pub MP_CRYPTO_HQC_PUB bytes
  * @param[in] pubsize Bytes available at pub, at least MP_CRYPTO_HQC_PUB
- * @return FALSE when the seed is shorter than MP_CRYPTO_HQC_SEED
+ * @return FALSE on invalid arguments, exhausted sampling or unavailable masks
  */
 mp_ret_t mp_crypto_hqc_keypair(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize) {
 	mp_crypto_lock_t key;
@@ -328,13 +374,13 @@ static mp_bool_t _hqc_decaps_locked(const void *priv, void *priv_out, const void
 	_xof_dom(sk, 32, (uint8_t)_K);
 	_squeeze(seed_pke, 32);
 	_squeeze(sigma, _K);
-	_pke_keygen(_bytes, seed_pke, seed_dk);
-	_pke_decrypt(m, seed_dk, in);
+	bad = (uint8_t)_pke_keygen(_bytes, seed_pke, seed_dk);
+	bad |= (uint8_t)_pke_decrypt(m, seed_dk, in);
 	_hash_h(H, _bytes);
 	_hash_g(Ktheta, H, m, salt);
 	_hash_j(Kbar, H, sigma, in, in + _VEC_N, salt);
 	_pke_encrypt(_bytes2, m, Ktheta + 32, _bytes);
-	bad = _neq(_bytes2, in, _VEC_N);
+	bad |= _neq(_bytes2, in, _VEC_N);
 	bad |= _neq(_bytes2 + _VEC_N, in + _VEC_N, _VEC_N1N2);
 	bad |= _neq(salt, in + _VEC_N + _VEC_N1N2, MP_CRYPTO_HQC_SALT);
 	sel = (uint8_t)(bad - 1u);
@@ -348,7 +394,7 @@ static mp_bool_t _hqc_decaps_locked(const void *priv, void *priv_out, const void
 	mp_crypto_wipe(Ktheta, sizeof(Ktheta));
 	mp_crypto_wipe(Kbar, sizeof(Kbar));
 	_wipe();
-	if(priv_out && priv_out != priv)
+	if(priv_out)
 		memcpy(priv_out, priv, MP_CRYPTO_HQC_PRIV);
 	return(YES);
 }
@@ -379,23 +425,34 @@ mp_bool_t mp_crypto_hqc_decaps(void *priv, unsigned int privlen, const void *ct,
 	return(ret);
 }
 
+static int _hqc_overlap(const void *a, unsigned an, const void *b, unsigned bn) {
+	uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
+
+	return(x <= y ? y - x < an : x - y < bn);
+}
+
 /**
  * @brief Decapsulate and write the private key to another buffer
  * @param[in] priv MP_CRYPTO_HQC_PRIV bytes, not modified
  * @param[in] privlen Length of priv, exactly MP_CRYPTO_HQC_PRIV
- * @param[out] priv_out Copy of priv when the call returns YES
+ * @param[out] priv_out Copy of priv (refreshed shares in a masked build)
  * @param[in] privoutsize Bytes available at priv_out, at least MP_CRYPTO_HQC_PRIV
  * @param[in] ct Ciphertext
  * @param[in] ctlen Length of ct
- * @param[out] ss 32-byte shared secret
+ * @param[out] ss 32-byte shared secret, disjoint from both key buffers
  * @param[in] sssize Bytes available at ss, at least MP_CRYPTO_HQC_SS
- * @return YES when ctlen matches
+ * @return NO without writing if the key buffers overlap, ss overlaps either
+ * key buffer, another argument is invalid, or the mask generator fails
  */
 mp_bool_t mp_crypto_hqc_decaps_to(void *priv, unsigned int privlen, void *priv_out, unsigned int privoutsize, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize) {
 	mp_crypto_lock_t key;
 	mp_bool_t ret;
 
-	if(!priv_out || privlen != MP_CRYPTO_HQC_PRIV || privoutsize < MP_CRYPTO_HQC_PRIV || sssize < MP_CRYPTO_HQC_SS)
+	if(!priv || !priv_out || !ss || privlen != MP_CRYPTO_HQC_PRIV || privoutsize < MP_CRYPTO_HQC_PRIV || sssize < MP_CRYPTO_HQC_SS)
+		return(NO);
+	if(_hqc_overlap(priv, MP_CRYPTO_HQC_PRIV, priv_out, MP_CRYPTO_HQC_PRIV)
+		|| _hqc_overlap(priv, MP_CRYPTO_HQC_PRIV, ss, MP_CRYPTO_HQC_SS)
+		|| _hqc_overlap(priv_out, MP_CRYPTO_HQC_PRIV, ss, MP_CRYPTO_HQC_SS))
 		return(NO);
 	key = mp_crypto_lock();
 #ifdef MP_CRYPTO_SCA
