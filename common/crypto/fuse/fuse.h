@@ -45,7 +45,7 @@
 	#define MP_CRYPTO_FUSE_MLDSA 8u
 	/** ML-KEM. */
 	#define MP_CRYPTO_FUSE_MLKEM 9u
-	/** HQC-128. */
+	/** HQC. */
 	#define MP_CRYPTO_FUSE_HQC 10u
 	/** X25519. */
 	#define MP_CRYPTO_FUSE_X25519 11u

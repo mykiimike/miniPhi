@@ -231,6 +231,25 @@ fixed word of weight 16 can hide in the value model.
 q = 8380417), `b2a_q`, `refresh`, `b2a_wide` (256 and 512 bits, at 0 and
 at the maximum), `zero_mask` and `shuffle`.
 
+HQC-1 (`common/crypto/kem/hqc/test/tvla.c`) scores the masked
+decapsulation and the masked keygen and encapsulation secret steps as
+separate harnesses. `hqc1-open` probes an unmasked word and must fail.
+The others probe one share: seed derivation (`hqc1-seed`), two support1
+trials, a scatter of those slots and a 64-byte gather of the continuation
+(`hqc1-support1`), the sparse-by-dense product and `v - u*y` (`hqc1-mul`),
+Reed-Muller symbols 0, 15, 30 and 45 (`hqc1-rm`), syndromes (`hqc1-syn`),
+Berlekamp (`hqc1-elp`), the message-only correction (`hqc1-forney`),
+re-encryption at sampler weight 2 (`hqc1-reenc`), the ciphertext comparison
+and the K' / K_bar selection (`hqc1-fo`), and G (`hqc1-g`). A full
+4*omega budget, every Reed-Muller symbol, or weight omega_r is long enough
+that 4.5 in both halves rejects a clean run by chance, so those hooks score
+the same code on a shorter slice. Last host run, maximum |t| of each half:
+open 32.29/35.69, seed 4.18/3.90, support1 4.70/5.00, mul 4.02/4.25, rm
+5.52/5.55, syn 1.78/1.27, elp 5.36/4.71, forney 3.34/3.90, reenc 5.36/5.45,
+fo 5.01/4.36, g 3.69/3.85. This is the Hamming-weight and Hamming-distance
+probe model, not a power or EM measurement. Share ordering on a target
+stays unverified (§6).
+
 ## 6. Limits
 
 The countermeasure is first order. Combining two samples (a second-order
@@ -240,7 +259,7 @@ Shuffling (`MP_CRYPTO_SCA_SHUFFLE`) covers the coefficient and row loops of
 ML-KEM, FrodoKEM, HQC and ML-DSA, the scalar steps of ECDSA and Ed25519
 (ladders, reductions, products). A step whose order is decided by a
 rejection stays in order (ML-DSA ExpandS, the FrodoKEM CDF walk beyond its
-chunk). Shuffling adds noise against an attack that must locate one
+chunk, the HQC support1 trials). Shuffling adds noise against an attack that must locate one
 operation; it does not make a first-order leak second order, and its
 benefit was not measured.
 

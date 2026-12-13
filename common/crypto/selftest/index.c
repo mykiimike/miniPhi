@@ -86,7 +86,7 @@ static const mp_crypto_selftest_t _table[] = {
 	{ "FRODO", "FrodoKEM", "kem", mp_crypto_selftest_frodo },
 #endif
 #if defined(MP_CRYPTO_SELFTEST_HQC) && defined(SUPPORT_COMMON_CRYPTO_KEM_HQC)
-	{ "HQC", "HQC-128", "kem", mp_crypto_selftest_hqc },
+	{ "HQC", MP_CRYPTO_HQC_LABEL, "kem", mp_crypto_selftest_hqc },
 #endif
 #if defined(MP_CRYPTO_SELFTEST_X25519) && defined(SUPPORT_COMMON_CRYPTO_KEM_X25519)
 	{ "X25519", "X25519", "kem", mp_crypto_selftest_x25519 },

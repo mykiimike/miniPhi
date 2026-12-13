@@ -44,10 +44,10 @@ export const phi = {
 		{ name: "MP_CRYPTO_SELFTEST_POLY1305", label: "Poly1305", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_MLKEM", label: "ML-KEM", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_FRODO", label: "FrodoKEM", type: "bool", default: true },
-		{ name: "MP_CRYPTO_SELFTEST_HQC", label: "HQC-128", type: "bool", default: true },
+		{ name: "MP_CRYPTO_SELFTEST_HQC", label: "HQC", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_X25519", label: "X25519", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_X448", label: "X448", type: "bool", default: true },
 		{ name: "MP_CRYPTO_SELFTEST_RSAKEM", label: "RSA-KEM", type: "bool", default: true },
 	],
-	tests: ["test/aes.c", "test/chacha20.c", "test/xts.c", "test/sha1.c", "test/sha256.c", "test/sha384.c", "test/sha512.c", "test/blake2s.c", "test/shake.c", "test/hmac.c", "test/hkdf.c", "test/poly1305.c", "test/mlkem512.c", "test/mlkem768.c", "test/mlkem1024.c", "test/frodo640shake.c", "test/frodo640aes.c", "test/frodo976shake.c", "test/frodo976aes.c", "test/frodo1344shake.c", "test/frodo1344aes.c", "test/efrodo640shake.c", "test/efrodo640aes.c", "test/efrodo976shake.c", "test/efrodo976aes.c", "test/efrodo1344shake.c", "test/efrodo1344aes.c", "test/hqc.c", "test/x25519.c", "test/x448.c", "test/rsakem.c"],
+	tests: ["test/aes.c", "test/chacha20.c", "test/xts.c", "test/sha1.c", "test/sha256.c", "test/sha384.c", "test/sha512.c", "test/blake2s.c", "test/shake.c", "test/hmac.c", "test/hkdf.c", "test/poly1305.c", "test/mlkem512.c", "test/mlkem768.c", "test/mlkem1024.c", "test/frodo640shake.c", "test/frodo640aes.c", "test/frodo976shake.c", "test/frodo976aes.c", "test/frodo1344shake.c", "test/frodo1344aes.c", "test/efrodo640shake.c", "test/efrodo640aes.c", "test/efrodo976shake.c", "test/efrodo976aes.c", "test/efrodo1344shake.c", "test/efrodo1344aes.c", "test/hqc.c", "test/hqc3.c", "test/hqc5.c", "test/x25519.c", "test/x448.c", "test/rsakem.c"],
 }

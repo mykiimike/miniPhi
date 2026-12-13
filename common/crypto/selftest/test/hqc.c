@@ -27,6 +27,7 @@
 #define SUPPORT_COMMON_CRYPTO_HASH_SHAKE
 #define SUPPORT_COMMON_CRYPTO_LOCK
 #define SUPPORT_COMMON_CRYPTO_KEM_HQC
+#define MP_CRYPTO_HQC_LEVEL 1
 #define SUPPORT_COMMON_CRYPTO_SELFTEST
 #define MP_CRYPTO_SELFTEST_HQC
 #include <mp.h>
@@ -49,7 +50,7 @@ void test_printk(const char *fmt, ...) {
 #include "../kem/hqc.c"
 int main(void) {
 	if(mp_crypto_selftest_hqc() != YES) {
-		fprintf(stderr, "selftest HQC failed\n");
+		fprintf(stderr, "selftest HQC-1 failed\n");
 		return(1);
 	}
 	return(0);

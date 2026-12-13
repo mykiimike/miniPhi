@@ -33,35 +33,98 @@
 	#endif
 
 	/**
-	 * @defgroup mpCommonHqc HQC-128
+	 * @defgroup mpCommonHqc HQC
 	 * @{
 	 */
 
-	#define MP_CRYPTO_HQC_N 17669
-	#define MP_CRYPTO_HQC_SEED_BYTES 40
-	#define MP_CRYPTO_HQC_SALT 16
-	#define MP_CRYPTO_HQC_MSG 16
-	/** pk_seed || s */
-	#define MP_CRYPTO_HQC_PUB 2249
-	/** standard private key: sk_seed || sigma || pk */
-	#define MP_CRYPTO_HQC_PRIV_PLAIN (MP_CRYPTO_HQC_SEED_BYTES + MP_CRYPTO_HQC_MSG + MP_CRYPTO_HQC_PUB)
+	#ifndef MP_CRYPTO_HQC_LEVEL
+		#define MP_CRYPTO_HQC_LEVEL 1
+	#endif
+
+	#if MP_CRYPTO_HQC_LEVEL == 1
+		#define MP_CRYPTO_HQC_LABEL "HQC-1"
+		#define MP_CRYPTO_HQC_N 17669u
+		#define MP_CRYPTO_HQC_N1 46u
+		#define MP_CRYPTO_HQC_N1N2 17664u
+		#define MP_CRYPTO_HQC_OMEGA 67u
+		#define MP_CRYPTO_HQC_OMEGA_E 76u
+		#define MP_CRYPTO_HQC_OMEGA_R 76u
+		#define MP_CRYPTO_HQC_T 15u
+		#define MP_CRYPTO_HQC_K 16u
+		#define MP_CRYPTO_HQC_MU 243079u
+		#define MP_CRYPTO_HQC_THRESHOLD 16767881u
+	#elif MP_CRYPTO_HQC_LEVEL == 3
+		#define MP_CRYPTO_HQC_LABEL "HQC-3"
+		#define MP_CRYPTO_HQC_N 35851u
+		#define MP_CRYPTO_HQC_N1 56u
+		#define MP_CRYPTO_HQC_N1N2 35840u
+		#define MP_CRYPTO_HQC_OMEGA 101u
+		#define MP_CRYPTO_HQC_OMEGA_E 114u
+		#define MP_CRYPTO_HQC_OMEGA_R 114u
+		#define MP_CRYPTO_HQC_T 16u
+		#define MP_CRYPTO_HQC_K 24u
+		#define MP_CRYPTO_HQC_MU 119800u
+		#define MP_CRYPTO_HQC_THRESHOLD 16742417u
+	#elif MP_CRYPTO_HQC_LEVEL == 5
+		#define MP_CRYPTO_HQC_LABEL "HQC-5"
+		#define MP_CRYPTO_HQC_N 57637u
+		#define MP_CRYPTO_HQC_N1 90u
+		#define MP_CRYPTO_HQC_N1N2 57600u
+		#define MP_CRYPTO_HQC_OMEGA 132u
+		#define MP_CRYPTO_HQC_OMEGA_E 150u
+		#define MP_CRYPTO_HQC_OMEGA_R 150u
+		#define MP_CRYPTO_HQC_T 29u
+		#define MP_CRYPTO_HQC_K 32u
+		#define MP_CRYPTO_HQC_MU 74517u
+		#define MP_CRYPTO_HQC_THRESHOLD 16772367u
+	#else
+		#error MP_CRYPTO_HQC_LEVEL must be 1, 3 or 5
+	#endif
+
+	#define MP_CRYPTO_HQC_SALT 16u
+	/** Reed-Solomon message, PARAM_K bytes */
+	#define MP_CRYPTO_HQC_MSG MP_CRYPTO_HQC_K
+	#define MP_CRYPTO_HQC_VEC_N ((MP_CRYPTO_HQC_N + 7u) / 8u)
+	#define MP_CRYPTO_HQC_VEC_N1N2 (MP_CRYPTO_HQC_N1N2 / 8u)
+	/** seed_ek || s */
+	#define MP_CRYPTO_HQC_PUB (32u + MP_CRYPTO_HQC_VEC_N)
+	/** standard decapsulation key: seed_kem */
+	#define MP_CRYPTO_HQC_PRIV_PLAIN 32u
 	/**
-	 * With MP_CRYPTO_SCA the private key holds two shares of the secret
-	 * seed, two shares of sigma, then the public key. Import and export
-	 * convert to and from MP_CRYPTO_HQC_PRIV_PLAIN.
+	 * With MP_CRYPTO_SCA the stored key is two 32-byte Boolean shares of
+	 * seed_kem, then the public encapsulation key. That cache is not
+	 * exported. Unmasked, the key is seed_kem. Masked sizes are 2305,
+	 * 4578 and 7301 bytes.
 	 */
-#ifdef MP_CRYPTO_SCA
-	#define MP_CRYPTO_HQC_PRIV (2 * MP_CRYPTO_HQC_SEED_BYTES + 2 * MP_CRYPTO_HQC_MSG + MP_CRYPTO_HQC_PUB)
-#else
-	#define MP_CRYPTO_HQC_PRIV MP_CRYPTO_HQC_PRIV_PLAIN
-#endif
+	#ifdef MP_CRYPTO_SCA
+		#define MP_CRYPTO_HQC_PRIV (64u + MP_CRYPTO_HQC_PUB)
+	#else
+		#define MP_CRYPTO_HQC_PRIV MP_CRYPTO_HQC_PRIV_PLAIN
+	#endif
 	/** u || v || salt */
-	#define MP_CRYPTO_HQC_CT 4433
-	#define MP_CRYPTO_HQC_SS 64
-	/** sk_seed || sigma || pk_seed */
-	#define MP_CRYPTO_HQC_SEED 96
-	/** message || salt */
-	#define MP_CRYPTO_HQC_COINS 32
+	#define MP_CRYPTO_HQC_CT (MP_CRYPTO_HQC_VEC_N + MP_CRYPTO_HQC_VEC_N1N2 + MP_CRYPTO_HQC_SALT)
+	#define MP_CRYPTO_HQC_SS 32u
+	/** seed_kem, the bytes key generation draws from the RNG */
+	#define MP_CRYPTO_HQC_SEED 32u
+	/** message m, then the salt. Encapsulation draws them in that order. */
+	#define MP_CRYPTO_HQC_COINS (MP_CRYPTO_HQC_MSG + MP_CRYPTO_HQC_SALT)
+	/**
+	 * Static scratch, bytes. Unmasked: four vectors, the cyclic extension,
+	 * two supports, two ciphertext buffers, the SHAKE context, the public
+	 * exponent table, and the rejection buffer (4*omega candidates for y
+	 * and the same again for x). 22938, 44508 or 70026 at HQC-1, HQC-3
+	 * and HQC-5. With MP_CRYPTO_SCA, two more product vectors, the
+	 * Hadamard workspace, both shares of that rejection buffer, and the
+	 * shuffle table: 39196, 72622 or 111870.
+	 */
+	#define MP_CRYPTO_HQC_NW ((MP_CRYPTO_HQC_N + 63u) / 64u)
+	#define MP_CRYPTO_HQC_SCRATCH_PLAIN ((4u * MP_CRYPTO_HQC_NW * 8u) + ((MP_CRYPTO_HQC_NW + 1u) * 8u) + (2u * MP_CRYPTO_HQC_OMEGA_R * 4u) + (2u * MP_CRYPTO_HQC_CT) + 768u + (2u * 4u * MP_CRYPTO_HQC_OMEGA * 3u))
+	#define MP_CRYPTO_HQC_SCRATCH_MASK ((4u * MP_CRYPTO_HQC_NW * 8u) + 3072u + (4u * 4u * MP_CRYPTO_HQC_OMEGA * 3u) + (2u * ((MP_CRYPTO_HQC_VEC_N + 3u) / 4u)))
+	#ifdef MP_CRYPTO_SCA
+		#define MP_CRYPTO_HQC_SCRATCH (MP_CRYPTO_HQC_SCRATCH_PLAIN + MP_CRYPTO_HQC_SCRATCH_MASK)
+	#else
+		#define MP_CRYPTO_HQC_SCRATCH MP_CRYPTO_HQC_SCRATCH_PLAIN
+	#endif
 	/**
 	 * Masked encapsulation. 0 leaves mp_crypto_hqc_encaps on the unmasked
 	 * path. It has an effect only together with MP_CRYPTO_SCA.
@@ -78,70 +141,47 @@
 	 * otherwise nothing is written and the call returns FALSE, 0 or NO.
 	 */
 	/**
-	 * Key pair from seed: 40 bytes of secret seed, 16 of sigma, 40 of public seed.
-	 * FALSE when the seed is shorter. With MP_CRYPTO_SCA the secret seed is
-	 * split before the expander, x and y are sampled from the masked SHAKE,
-	 * and s = x + h*y is computed on shares (h is the public vector). s is
-	 * opened into the public key. priv holds shares of the seed and of sigma,
-	 * which this call does not recombine, then the public key. FALSE, and
-	 * nothing is written, when the mask generator has no entropy.
+	 * Key pair from seed_kem, MP_CRYPTO_HQC_SEED bytes. The public key is
+	 * seed_ek || s. The private key is seed_kem. FALSE when the seed is
+	 * shorter than that. With MP_CRYPTO_SCA the stored private key is two
+	 * 32-byte shares of seed_kem followed by the public key, and the call
+	 * is the masked key generation. Export returns the 32-byte seed_kem.
 	 */
 	mp_ret_t mp_crypto_hqc_keypair(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize);
 	/**
-	 * Encapsulation. coins is 16 bytes of message then 16 of salt.
-	 * Returns the ciphertext length, or 0. With MP_CRYPTO_SCA and
-	 * MP_CRYPTO_SCA_ENCAPS the message is split, u and v are built on
-	 * shares by the decapsulation re-encryption, the ciphertext is opened
-	 * and the shared secret is opened after it. 0, and nothing is written,
-	 * when the mask generator has no entropy. MP_CRYPTO_SCA_ENCAPS without
-	 * MP_CRYPTO_SCA leaves this unmasked.
+	 * Encapsulation. coins is the message (MP_CRYPTO_HQC_MSG bytes) then
+	 * the 16-byte salt. Returns the ciphertext length, or 0. The shared
+	 * secret is the first 32 bytes of G.
 	 */
 	unsigned int mp_crypto_hqc_encaps(const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/**
-	 * Encapsulation that draws its own coins. Returns the ciphertext length,
-	 * or 0. With MP_CRYPTO_SCA and MP_CRYPTO_SCA_ENCAPS the message is two
-	 * shares, one from mp_crypto_rng_bytes and one from the mask generator,
-	 * and those shares are not combined. The salt is public: it is drawn
-	 * from mp_crypto_rng_bytes and stored in the ciphertext, not from the
-	 * mask generator. Otherwise the 32 coins are drawn, passed to
-	 * mp_crypto_hqc_encaps and wiped. 0, and nothing is written, when a
-	 * draw fails or a length is wrong.
+	 * Encapsulation that draws its own coins: the message, then the salt,
+	 * one draw of MP_CRYPTO_HQC_COINS bytes, wiped after the call. Returns
+	 * the ciphertext length, or 0 when a draw fails or a length is wrong.
 	 */
 	unsigned int mp_crypto_hqc_encaps_rng(const void *pub, unsigned int publen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/**
 	 * YES when ctlen is the ciphertext length. A rejected ciphertext still
-	 * writes a shared secret, derived from sigma instead of the message.
-	 * With MP_CRYPTO_SCA, priv is [in,out]: the masked layout. Refreshed
-	 * shares are committed in one copy at the end of a successful call.
-	 * A caller that persists the key must persist a copy, not this live
-	 * buffer, so a power loss cannot tear the shares. mp_crypto_hqc_decaps_to
-	 * writes that copy itself. NO, and ss is left untouched, when the mask
-	 * generator has no entropy; the key is then left unchanged.
+	 * writes a shared secret, the output of J. With MP_CRYPTO_SCA, priv is
+	 * the masked layout. NO, and ss is left untouched, when a length is wrong.
 	 */
 	mp_bool_t mp_crypto_hqc_decaps(void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	/**
-	 * Decapsulate and write the refreshed private key to priv_out.
-	 * priv is only read. With MP_CRYPTO_SCA the new shares and the public
-	 * key are copied into priv_out, and the call returns only after that
-	 * copy. A caller with two persistent slots (A and B) writes the idle
-	 * slot and starts using it only once this returns YES: a power loss
-	 * during the call leaves the previous slot intact. The same buffer
-	 * as priv is the in-place refresh. Without MP_CRYPTO_SCA, priv_out
-	 * receives a copy of priv. NO, and neither ss nor priv_out is written,
-	 * when a length is wrong or the mask generator has no entropy.
+	 * Decapsulate and write the private key to priv_out. priv is only read.
+	 * Without MP_CRYPTO_SCA, priv_out receives a copy of priv. NO, and
+	 * neither ss nor priv_out is written, when a length is wrong.
 	 */
 	mp_bool_t mp_crypto_hqc_decaps_to(void *priv, unsigned int privlen, void *priv_out, unsigned int privoutsize, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 #ifdef MP_CRYPTO_SCA
 	/**
-	 * Standard private key (MP_CRYPTO_HQC_PRIV_PLAIN bytes: seed, sigma,
-	 * public key) into the masked layout. FALSE, and priv untouched, when
-	 * a length is wrong or the mask generator has no entropy.
+	 * Standard private key (MP_CRYPTO_HQC_PRIV_PLAIN bytes) into the masked
+	 * layout. FALSE, and priv untouched, when a length is wrong or the mask
+	 * generator has no entropy.
 	 */
 	mp_ret_t mp_crypto_hqc_priv_import(void *priv, unsigned int privsize, const void *plain, unsigned int plainlen);
 	/**
-	 * Masked private key back to the standard encoding. The shares are
-	 * combined because the caller asked for that encoding; decapsulation
-	 * does not do this. FALSE when a length is wrong.
+	 * Masked private key back to the standard encoding. FALSE when a length
+	 * is wrong.
 	 */
 	mp_ret_t mp_crypto_hqc_priv_export(const void *priv, unsigned int privlen, void *plain, unsigned int plainsize);
 #endif

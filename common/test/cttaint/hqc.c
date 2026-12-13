@@ -1,9 +1,9 @@
 /* cttaint-sca */
-/* HQC-128 decaps. Keygen, encaps and encaps_rng run on clean seeds. The
- * secret seed and sigma (both shares when masked) are then poisoned.
- * Decapsulation of both ciphertexts and the out-of-place refresh run.
- * The public key stored at the end of the secret key stays public. The
- * shared secret stays secret. */
+/* HQC decaps. Keygen, encaps and encaps_rng run on clean seeds. The
+ * decapsulation key is then poisoned. Unmasked, the stored key is seed_kem.
+ * Masked, only the two shares of seed_kem are poisoned; the ek cache is
+ * public. Decapsulation of both ciphertexts and the out-of-place copy
+ * run. The shared secret stays secret. */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -59,9 +59,9 @@ int main(void) {
 		return(2);
 	}
 #ifdef MP_CRYPTO_SCA
-	secret = 2u * MP_CRYPTO_HQC_SEED_BYTES + 2u * MP_CRYPTO_HQC_MSG;
+	secret = 64;
 #else
-	secret = MP_CRYPTO_HQC_SEED_BYTES + MP_CRYPTO_HQC_MSG;
+	secret = MP_CRYPTO_HQC_PRIV;
 #endif
 	ct_poison(priv, secret);
 	mp_crypto_hqc_decaps(priv, sizeof(priv), ct, sizeof(ct), back, sizeof(back));

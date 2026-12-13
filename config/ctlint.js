@@ -5,7 +5,10 @@
  * functions defined in the module sources are disassembled, and any division,
  * libgcc division or long-multiply helper, and on a mulVartime core any long
  * multiply, is an error unless the function is in ctlint.exempt (public data
- * only, verification for instance). This proves the absence of those
+ * only, verification for instance). A local #include "file.c" is read too, so a
+ * part kept in its own file is still checked. When those sources mention
+ * MP_CRYPTO_SCA the same test is compiled again with that macro, which is how
+ * the masked functions get into the object. This proves the absence of those
  * instructions, not constant time: secret-dependent branches and addresses are
  * not visible here.
  *
@@ -44,14 +47,28 @@ const args = process.argv.slice(2)
 const all = args.includes("--all")
 const only = new Set(args.filter((arg) => !arg.startsWith("--")).map((arg) => arg.toUpperCase()))
 
-function defined(file) {
-	const text = fs.readFileSync(path.join(root, file), "utf8")
+function defined(file, seen = new Set()) {
+	const abs = path.resolve(root, file)
 	const names = new Set()
+	if (seen.has(abs) || !fs.existsSync(abs))
+		return { names, sca: false }
+	seen.add(abs)
+	const text = fs.readFileSync(abs, "utf8")
 	const re = /^(?:static\s+|inline\s+|const\s+|unsigned\s+|signed\s+)*[A-Za-z_][\w]*[\s*]+([A-Za-z_]\w*)\s*\([^;{]*\)\s*\{/gm
 	let m
 	while ((m = re.exec(text)))
 		names.add(m[1])
-	return names
+	let sca = text.includes("MP_CRYPTO_SCA")
+	const inc = /^\s*#include "([^"]+\.c)"/gm
+	let im
+	while ((im = inc.exec(text))) {
+		const child = path.relative(root, path.resolve(path.dirname(abs), im[1]))
+		const sub = defined(child, seen)
+		for (const name of sub.names)
+			names.add(name)
+		sca = sca || sub.sca
+	}
+	return { names, sca }
 }
 
 function tool(target, name) {
@@ -114,46 +131,57 @@ for (const record of modules) {
 		continue
 	}
 	const names = new Set()
-	for (const source of record.data.sources || [])
-		for (const name of defined(source))
+	let sca = false
+	for (const source of record.data.sources || []) {
+		const got = defined(source)
+		for (const name of got.names)
 			names.add(name)
+		sca = sca || got.sca
+	}
+	const passes = [""]
+	if (sca)
+		passes.push(" sca")
 	for (const target of targets) {
 		const cc = tool(target, "gcc")
 		if (missing.has(cc))
 			continue
-		const object = path.join(tmp, record.name + "-" + target.name + ".o")
-		const compile = spawnSync(cc, [
-			...target.flags, "-std=c99", "-O2", "-ffunction-sections", "-fdata-sections",
-			"-I" + path.join(root, "common", "test"), "-I" + path.join(root, "common"),
-			"-c", path.join(root, test), "-o", object,
-		], { encoding: "utf8" })
-		if (compile.error) {
-			missing.add(cc)
-			console.error(target.name + ": " + cc + " not found, skipped")
-			continue
-		}
-		if (compile.status !== 0) {
-			console.error(record.name + " " + target.name + ": does not compile")
-			process.stderr.write(compile.stderr)
-			errors++
-			continue
-		}
-		const { found, error } = scan(target, object, names)
-		if (error) {
-			console.error(record.name + " " + target.name + ": " + error)
-			errors++
-			continue
-		}
-		const lines = []
-		for (const [name, what] of [...found.entries()].sort()) {
-			const allowed = exempt.has(name)
-			if (!allowed && enforced)
+		for (const pass of passes) {
+			const object = path.join(tmp, record.name + "-" + target.name + pass.trim() + ".o")
+			const compile = spawnSync(cc, [
+				...target.flags, ...(pass ? ["-DMP_CRYPTO_SCA=1"] : []),
+				"-std=c99", "-O2", "-ffunction-sections", "-fdata-sections",
+				"-I" + path.join(root, "common", "test"), "-I" + path.join(root, "common"),
+				"-c", path.join(root, test), "-o", object,
+			], { encoding: "utf8" })
+			const where = record.name + " " + target.name + pass
+			if (compile.error) {
+				missing.add(cc)
+				console.error(target.name + ": " + cc + " not found, skipped")
+				break
+			}
+			if (compile.status !== 0) {
+				console.error(where + ": does not compile")
+				process.stderr.write(compile.stderr)
 				errors++
-			lines.push("  " + (allowed ? "exempt " : enforced ? "ERROR  " : "       ") + name + ": " + [...what].sort().join(", "))
+				continue
+			}
+			const { found, error } = scan(target, object, names)
+			if (error) {
+				console.error(where + ": " + error)
+				errors++
+				continue
+			}
+			const lines = []
+			for (const [name, what] of [...found.entries()].sort()) {
+				const allowed = exempt.has(name)
+				if (!allowed && enforced)
+					errors++
+				lines.push("  " + (allowed ? "exempt " : enforced ? "ERROR  " : "       ") + name + ": " + [...what].sort().join(", "))
+			}
+			console.log(where + (lines.length ? "" : " clean"))
+			for (const line of lines)
+				console.log(line)
 		}
-		console.log(record.name + " " + target.name + (lines.length ? "" : " clean"))
-		for (const line of lines)
-			console.log(line)
 	}
 }
 

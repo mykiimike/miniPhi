@@ -19,8 +19,12 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 /* Host round-trip. Not linked into the firmware.
- * No Wycheproof set for HQC. A modified ciphertext decapsulates to the
- * implicit-rejection secret; this checks it is stable and not the honest one. */
+ * A modified ciphertext decapsulates to the implicit-rejection secret;
+ * this checks it is stable and not the honest one. */
+
+#ifndef MP_CRYPTO_HQC_LEVEL
+#define MP_CRYPTO_HQC_LEVEL 1
+#endif
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -51,6 +55,9 @@ void test_printk(const char *fmt, ...) {
 #include "../../../lock/lock.c"
 #define MP_HOST_TEST
 #include "../hqc.c"
+#ifdef MP_CRYPTO_SCA
+#include "mask_check.inc"
+#endif
 
 int main(void) {
 	uint8_t seed[MP_CRYPTO_HQC_SEED];
@@ -81,7 +88,7 @@ int main(void) {
 			return(host_fail("hqc keypair"));
 		if(mp_crypto_hqc_priv_export(priv, MP_CRYPTO_HQC_PRIV, plain, sizeof(plain)) != TRUE)
 			return(host_fail("hqc export"));
-		if(memcmp(plain, seed, _SEED + 16) != 0 || memcmp(plain + _SEED + 16, pub, MP_CRYPTO_HQC_PUB) != 0)
+		if(memcmp(plain, seed, MP_CRYPTO_HQC_SEED) != 0)
 			return(host_fail("hqc export bytes"));
 		if(_hqc_keypair_locked(seed, sizeof(seed), refsk, refpk) != TRUE)
 			return(host_fail("hqc ref key"));
@@ -105,7 +112,7 @@ int main(void) {
 		memcpy(copy, imported, sizeof(imported));
 		if(mp_crypto_hqc_decaps(imported, MP_CRYPTO_HQC_PRIV, ct, MP_CRYPTO_HQC_CT, back, MP_CRYPTO_HQC_SS) != YES || memcmp(back, ss, sizeof(ss)) != 0)
 			return(host_fail("hqc import decaps"));
-		if(memcmp(copy, imported, _OFF_PK) == 0)
+		if(memcmp(copy, imported, _OFF_EK) == 0)
 			return(host_fail("hqc shares stuck"));
 		memcpy(copy, imported, sizeof(imported));
 		memset(slot, 0xa5, sizeof(slot));
@@ -113,16 +120,16 @@ int main(void) {
 			return(host_fail("hqc decaps_to"));
 		if(memcmp(imported, copy, sizeof(imported)) != 0)
 			return(host_fail("hqc decaps_to touched"));
-		if(memcmp(slot, copy, _OFF_PK) == 0)
+		if(memcmp(slot, copy, _OFF_EK) == 0)
 			return(host_fail("hqc decaps_to stuck"));
-		if(memcmp(slot + _OFF_PK, copy + _OFF_PK, MP_CRYPTO_HQC_PUB) != 0)
+		if(memcmp(slot + _OFF_EK, copy + _OFF_EK, MP_CRYPTO_HQC_PUB) != 0)
 			return(host_fail("hqc decaps_to pk"));
 		if(mp_crypto_hqc_decaps(slot, MP_CRYPTO_HQC_PRIV, ct, MP_CRYPTO_HQC_CT, rej, MP_CRYPTO_HQC_SS) != YES || memcmp(rej, ss, sizeof(ss)) != 0)
 			return(host_fail("hqc decaps_to use"));
 		memcpy(copy, imported, sizeof(imported));
 		if(mp_crypto_hqc_decaps(imported, MP_CRYPTO_HQC_PRIV, ct, MP_CRYPTO_HQC_CT, rej, MP_CRYPTO_HQC_SS) != YES || memcmp(rej, ss, sizeof(ss)) != 0)
 			return(host_fail("hqc decaps again"));
-		if(memcmp(copy, imported, _OFF_PK) == 0)
+		if(memcmp(copy, imported, _OFF_EK) == 0)
 			return(host_fail("hqc shares stuck again"));
 		{
 			uint8_t ct2[MP_CRYPTO_HQC_CT];
