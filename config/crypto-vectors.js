@@ -38,6 +38,10 @@ if (process.argv.includes("--hqc")) {
 	hqcAll()
 	process.exit(0)
 }
+if (process.argv.includes("--lms")) {
+	lmsAll()
+	process.exit(0)
+}
 const wyp = process.argv[2] || "/tmp/wycheproof"
 const commit = execFileSync("git", ["-C", wyp, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()
 const dir = path.join(wyp, "testvectors_v1")
@@ -1560,5 +1564,397 @@ function hqcAll() {
 		after = after.replace('"test/hqc.c"', '"test/hqc.c", "test/hqc3.c", "test/hqc5.c"')
 	if (after !== before)
 		fs.writeFileSync(phi, after)
+}
+
+/* LMS_SHA256_M32_H5 / LMOTS_SHA256_N32_W8. RFC 8554 Appendix F, the NIST
+ * ACVP-Server unit-test KATs, and the cisco/hash-sigs demo.
+ *   node config/crypto-vectors.js --lms [/path/to/rfc8554.txt]
+ * Next to rfc8554.txt (default /tmp/lmsref/rfc):
+ *   curl -o rfc8554.txt https://www.rfc-editor.org/rfc/rfc8554.txt
+ *   git clone https://github.com/cisco/hash-sigs && make -C hash-sigs demo
+ *   mkdir hs && cd hs && printf 'miniPhi LMS H5/W8 cross-check\n' > msg.bin
+ *   ../hash-sigs/demo genkey key 5/8 seed=<LMS_HS_SEED> i=<LMS_HS_I>
+ *   ../hash-sigs/demo sign key msg.bin
+ * and ../acvp/acvp-server: a clone of github.com/usnistgov/ACVP-Server.
+ */
+function lmsRfcPath() {
+	const i = process.argv.indexOf("--lms")
+	const next = process.argv[i + 1]
+	if (next && !next.startsWith("-"))
+		return next
+	return "/tmp/lmsref/rfc/rfc8554.txt"
+}
+
+function lmsUnhex(s, what) {
+	if (!/^[0-9a-fA-F]*$/.test(s) || (s.length % 2) !== 0)
+		throw new Error(what + " is not hex")
+	return Buffer.from(s, "hex")
+}
+
+function lmsCArray(name, buf) {
+	const lines = []
+	for (let i = 0; i < buf.length; i += 12) {
+		const slice = []
+		for (let j = i; j < buf.length && j < i + 12; j++)
+			slice.push("0x" + buf[j].toString(16).padStart(2, "0"))
+		lines.push("\t" + slice.join(", ") + ",")
+	}
+	return "static const uint8_t " + name + "[" + buf.length + "] = {\n" + lines.join("\n") + "\n};"
+}
+
+function lmsGit(dir) {
+	return execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()
+}
+
+function lmsParseRfc(text) {
+	const lines = text.split("\n")
+	if (lines.length && lines[lines.length - 1] === "")
+		lines.pop()
+	const LABEL = /^\s*(levels|Nspk|LMOTS type|LMS type|SEED|Message|path\[\d+\]|y\[\d+\]|I|K|q|C)\s+([0-9a-fA-F]+)/
+	const CONT = /^\s+([0-9a-fA-F]+)(?:\s+\|.*)?\s*$/
+	let start = -1
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i].replace(/\f/g, "").trim() === "Appendix F.  Test Cases") {
+			start = i
+			break
+		}
+	}
+	if (start < 0)
+		throw new Error("Appendix F not found")
+	const fields = []
+	for (let i = start; i < lines.length;) {
+		const raw = lines[i].replace(/\f/g, "")
+		const m = LABEL.exec(raw)
+		if (!m) {
+			i++
+			continue
+		}
+		const hexparts = [m[2].toLowerCase()]
+		const line0 = i + 1
+		i++
+		while (i < lines.length) {
+			const c = CONT.exec(lines[i].replace(/\f/g, ""))
+			if (!c)
+				break
+			hexparts.push(c[1].toLowerCase())
+			i++
+		}
+		fields.push({ name: m[1], hex: hexparts.join(""), start: line0, end: i })
+	}
+	function span(a, b) {
+		return a === b ? String(a) : a + "-" + b
+	}
+	function take(idx, name) {
+		const got = fields[idx]
+		if (!got || got.name !== name) {
+			const around = fields.slice(Math.max(0, idx - 2), idx + 6).map((f) => f.name + "@" + f.start)
+			throw new Error("expected " + name + " at field " + idx + ", got " + (got ? got.name : "end") + "; " + around.join(", "))
+		}
+		return { field: got, idx: idx + 1 }
+	}
+	function takeIndexed(idx, prefix, count) {
+		const items = []
+		for (let n = 0; n < count; n++) {
+			const got = take(idx, prefix + "[" + n + "]")
+			if (got.field.hex.length !== 64)
+				throw new Error(prefix + "[" + n + "] length at line " + got.field.start)
+			items.push(got.field)
+			idx = got.idx
+		}
+		return { items, idx }
+	}
+	function pubOf(lms, ots, I, K) {
+		return lms.hex + ots.hex + I.hex + K.hex
+	}
+	function sigOf(q, ots, C, ys, lms, paths) {
+		return q.hex + ots.hex + C.hex + ys.map((y) => y.hex).join("") + lms.hex + paths.map((p) => p.hex).join("")
+	}
+	function parseSig(idx) {
+		let got = take(idx, "q")
+		const q = got.field
+		got = take(got.idx, "LMOTS type")
+		const ots = got.field
+		got = take(got.idx, "C")
+		const C = got.field
+		const ys = takeIndexed(got.idx, "y", 34)
+		got = take(ys.idx, "LMS type")
+		const lms = got.field
+		const paths = takeIndexed(got.idx, "path", 5)
+		if (ots.hex !== "00000004" || lms.hex !== "00000005")
+			throw new Error("signature at line " + q.start + " is not W8/H5")
+		if (C.hex.length !== 64)
+			throw new Error("C length at line " + C.start)
+		return { q, ots, C, ys: ys.items, lms, paths: paths.items, idx: paths.idx }
+	}
+	let idx = 0
+	let got = take(idx, "levels")
+	if (got.field.hex !== "00000002")
+		throw new Error("test case 1 levels")
+	got = take(got.idx, "LMS type")
+	const lms0 = got.field
+	got = take(got.idx, "LMOTS type")
+	const ots0 = got.field
+	got = take(got.idx, "I")
+	const I0 = got.field
+	got = take(got.idx, "K")
+	const K0 = got.field
+	got = take(got.idx, "Message")
+	const msg1 = got.field
+	got = take(got.idx, "Nspk")
+	if (got.field.hex !== "00000001")
+		throw new Error("test case 1 Nspk")
+	const sig0 = parseSig(got.idx)
+	got = take(sig0.idx, "LMS type")
+	const lms1 = got.field
+	got = take(got.idx, "LMOTS type")
+	const ots1 = got.field
+	got = take(got.idx, "I")
+	const I1 = got.field
+	got = take(got.idx, "K")
+	const K1 = got.field
+	const sig1 = parseSig(got.idx)
+	const childPub = pubOf(lms1, ots1, I1, K1)
+	/* Test case 2 opens with the H10/W4 private key, then the H5/W8 one. */
+	got = take(sig1.idx, "SEED")
+	got = take(got.idx, "I")
+	const ITop = got.field
+	got = take(got.idx, "SEED")
+	const seedBot = got.field
+	got = take(got.idx, "I")
+	const IBot = got.field
+	got = take(got.idx, "levels")
+	if (got.field.hex !== "00000002")
+		throw new Error("test case 2 levels")
+	got = take(got.idx, "LMS type")
+	const lmsTop = got.field
+	got = take(got.idx, "LMOTS type")
+	const otsTop = got.field
+	got = take(got.idx, "I")
+	const IPubTop = got.field
+	got = take(got.idx, "K")
+	got = take(got.idx, "Message")
+	const msg2 = got.field
+	got = take(got.idx, "Nspk")
+	if (got.field.hex !== "00000001")
+		throw new Error("test case 2 Nspk")
+	if (lmsTop.hex !== "00000006" || otsTop.hex !== "00000003")
+		throw new Error("test case 2 top is not H10/W4")
+	if (IPubTop.hex !== ITop.hex)
+		throw new Error("test case 2 top I")
+	got = take(got.idx, "q")
+	got = take(got.idx, "LMOTS type")
+	if (got.field.hex !== "00000003")
+		throw new Error("test case 2 top signature is not W4")
+	got = take(got.idx, "C")
+	const ysTop = takeIndexed(got.idx, "y", 67)
+	got = take(ysTop.idx, "LMS type")
+	if (got.field.hex !== "00000006")
+		throw new Error("test case 2 top signature LMS type")
+	const pathsTop = takeIndexed(got.idx, "path", 10)
+	got = take(pathsTop.idx, "LMS type")
+	const lms2 = got.field
+	got = take(got.idx, "LMOTS type")
+	const ots2 = got.field
+	got = take(got.idx, "I")
+	const I2 = got.field
+	got = take(got.idx, "K")
+	const K2 = got.field
+	if (I2.hex !== IBot.hex)
+		throw new Error("test case 2 bottom I")
+	const sig2 = parseSig(got.idx)
+	if (sig2.idx !== fields.length)
+		throw new Error("unconsumed field " + fields[sig2.idx].name + " at line " + fields[sig2.idx].start)
+	function level(id, lms, ots, I, K, sig, message, seed) {
+		if (lms.hex !== "00000005" || ots.hex !== "00000004")
+			throw new Error(id + " is not H5/W8")
+		const pub = pubOf(lms, ots, I, K)
+		const signature = sigOf(sig.q, sig.ots, sig.C, sig.ys, sig.lms, sig.paths)
+		if (pub.length !== 112 || signature.length !== 1292 * 2)
+			throw new Error(id + " size pub=" + (pub.length / 2) + " sig=" + (signature.length / 2))
+		return {
+			pub: lmsUnhex(pub, id + " pub"),
+			msg: lmsUnhex(message, id + " msg"),
+			sig: lmsUnhex(signature, id + " sig"),
+			I: lmsUnhex(I.hex, id + " I"),
+			seed: seed ? lmsUnhex(seed.hex, id + " seed") : null,
+			q: Number.parseInt(sig.q.hex, 16),
+			seedLines: seed ? span(seed.start, seed.end) : null,
+			ILines: span(I.start, I.end),
+		}
+	}
+	/* The top public I must be the H10/W4 identifier, 16 bytes. */
+	if (IPubTop.hex.length !== 32)
+		throw new Error("test case 2 top I length")
+	const tc2l1 = level("tc2-l1", lms2, ots2, I2, K2, sig2, msg2.hex, seedBot)
+	/* The private I is the SEED's pair. The public key repeats those bytes. */
+	tc2l1.ILines = span(IBot.start, IBot.end)
+	return {
+		tc1l0: level("tc1-l0", lms0, ots0, I0, K0, sig0, childPub, null),
+		tc1l1: level("tc1-l1", lms1, ots1, I1, K1, sig1, msg1.hex, null),
+		tc2l1,
+	}
+}
+
+function lmsCheckCases(rfcPath, parsed) {
+	const casesPath = path.join(path.dirname(rfcPath), "cases.json")
+	if (!fs.existsSync(casesPath)) {
+		console.log("lms cases.json not beside the RFC, skipped")
+		return
+	}
+	const doc = JSON.parse(fs.readFileSync(casesPath, "utf8"))
+	const rows = [
+		["rfc8554-tc1-level0", parsed.tc1l0],
+		["rfc8554-tc1-level1", parsed.tc1l1],
+		["rfc8554-tc2-level1", parsed.tc2l1],
+	]
+	for (const [id, got] of rows) {
+		const lv = doc.levels.find((row) => row.id === id)
+		if (!lv)
+			throw new Error("cases.json has no " + id)
+		if (got.pub.toString("hex") !== lv.public_key)
+			throw new Error(id + " public key differs from cases.json")
+		if (got.sig.toString("hex") !== lv.signature)
+			throw new Error(id + " signature differs from cases.json")
+		if (got.msg.toString("hex") !== lv.message)
+			throw new Error(id + " message differs from cases.json")
+		if (got.I.toString("hex") !== lv.I)
+			throw new Error(id + " I differs from cases.json")
+		if (got.q !== Number.parseInt(lv.q, 16))
+			throw new Error(id + " q differs from cases.json")
+		if (lv.seed && (!got.seed || got.seed.toString("hex") !== lv.seed))
+			throw new Error(id + " SEED differs from cases.json")
+	}
+}
+
+function lmsMethod(text, name) {
+	const at = text.indexOf("void " + name)
+	if (at < 0)
+		throw new Error("missing " + name)
+	/* NUnit puts [TestCase] above the signature. */
+	const mark = "\n        [Test]"
+	const prev = text.lastIndexOf(mark, at)
+	const start = prev < 0 ? at : prev
+	const next = text.indexOf(mark, at + name.length)
+	return text.slice(start, next < 0 ? text.length : next)
+}
+
+function lmsNist(acvpRoot) {
+	const keys = "gen-val/src/crypto/test/NIST.CVP.ACVTS.Libraries.Crypto.LMS.Tests/Native/Keys"
+	const lmsRel = keys + "/LmsKeyPairFactoryTests.cs"
+	const otsRel = keys + "/LmOtsKeyPairFactoryTests.cs"
+	const lmsText = fs.readFileSync(path.join(acvpRoot, lmsRel), "utf8")
+	const otsText = fs.readFileSync(path.join(acvpRoot, otsRel), "utf8")
+	const height = lmsMethod(lmsText, "WhenGivenDefaultOptionsHeight05_ShouldGenerateKeyPairs")
+	const pubM = height.match(/LMS_SHA256_M32_H5,\s*LmOtsMode\.LMOTS_SHA256_N32_W8,\s*"([0-9A-Fa-f]+)"/)
+	if (!pubM)
+		throw new Error("NIST H5/W8 public key not found")
+	const zeroPub = lmsUnhex(pubM[1], "nist zero pub")
+	if (zeroPub.length !== 56 || !zeroPub.subarray(8, 24).equals(Buffer.alloc(16)))
+		throw new Error("NIST H5/W8 public key is not type 5/4 with I = 0")
+	const kat = lmsMethod(otsText, "ShouldPublicKeyGenKat")
+	const kM = kat.match(/LMOTS_SHA256_N32_W8,\s*"([0-9A-Fa-f]+)"/)
+	if (!kM)
+		throw new Error("NIST LM-OTS N32_W8 public key not found")
+	const otsPub = lmsUnhex(kM[1], "nist ots pub")
+	const iM = kat.match(/new BitString\("([0-9A-Fa-f]{32})"\)\.ToBytes\(\)/)
+	const seedM = kat.match(/new BitString\("([0-9A-Fa-f]{64})"\)\.ToBytes\(\)/)
+	const qM = kat.match(/new BitString\("(00000005)"\)\.ToBytes\(\)/)
+	if (!iM || !seedM || !qM)
+		throw new Error("NIST LM-OTS I, SEED or q not found")
+	if (otsPub.length !== 56)
+		throw new Error("NIST LM-OTS public key length " + otsPub.length)
+	const I = lmsUnhex(iM[1], "nist ots I")
+	const seed = lmsUnhex(seedM[1], "nist ots seed")
+	if (!otsPub.subarray(0, 4).equals(Buffer.from("00000004", "hex")))
+		throw new Error("NIST LM-OTS type")
+	if (!otsPub.subarray(4, 20).equals(I) || !otsPub.subarray(20, 24).equals(Buffer.from("00000005", "hex")))
+		throw new Error("NIST LM-OTS I or q does not match the public key")
+	return {
+		lmsRel, otsRel,
+		zeroI: Buffer.alloc(16),
+		zeroSeed: Buffer.alloc(32),
+		zeroPub,
+		otsI: I,
+		otsSeed: seed,
+		otsQ: 5,
+		otsK: otsPub.subarray(24),
+	}
+}
+
+function lmsHashSigs(rfcDir) {
+	const LMS_HS_SEED = "00112233445566778899aabbccddeeff0123456789abcdeffedcba9876543210"
+	const LMS_HS_I = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	const hs = path.join(rfcDir, "hs")
+	const pub = fs.readFileSync(path.join(hs, "key.pub"))
+	const sig = fs.readFileSync(path.join(hs, "msg.bin.sig"))
+	const msg = fs.readFileSync(path.join(hs, "msg.bin"))
+	if (pub.length !== 60 || !pub.subarray(0, 4).equals(Buffer.from("00000001", "hex")))
+		throw new Error("key.pub is not a 4-byte HSS L=1 prefix plus an LMS public key")
+	if (sig.length !== 1296 || !sig.subarray(0, 4).equals(Buffer.alloc(4)))
+		throw new Error("msg.bin.sig is not a 4-byte Nspk=0 prefix plus an LMS signature")
+	const lmsSig = sig.subarray(4)
+	if (!lmsSig.subarray(0, 4).equals(Buffer.alloc(4)))
+		throw new Error("hash-sigs signature q is not 0")
+	return {
+		I: lmsUnhex(LMS_HS_I, "hs I"),
+		seed: lmsUnhex(LMS_HS_SEED, "hs SEED"),
+		msg, pub: pub.subarray(4), sig: lmsSig,
+	}
+}
+
+function lmsAll() {
+	const rfcPath = lmsRfcPath()
+	const rfcDir = path.dirname(rfcPath)
+	const parsed = lmsParseRfc(fs.readFileSync(rfcPath, "utf8"))
+	lmsCheckCases(rfcPath, parsed)
+	const acvpRoot = path.join(rfcDir, "..", "acvp", "acvp-server")
+	const nist = lmsNist(acvpRoot)
+	const hs = lmsHashSigs(rfcDir)
+	const acvpCommit = lmsGit(acvpRoot)
+	const hsCommit = lmsGit(path.join(rfcDir, "hash-sigs"))
+	const parts = []
+	parts.push("/* RFC 8554 Appendix F (" + path.basename(rfcPath) + "), NIST ACVP-Server " + acvpCommit + " " + nist.lmsRel + " and " + nist.otsRel + ", cisco/hash-sigs " + hsCommit + " demo key.pub, msg.bin and msg.bin.sig. Regenerated by config/crypto-vectors.js --lms.")
+	parts.push(" */")
+	parts.push("#ifndef RFC8554_H")
+	parts.push("#define RFC8554_H")
+	parts.push("#include <stdint.h>")
+	parts.push("/* RFC 8554 Appendix F test case 1 level 0, q=" + parsed.tc1l0.q + ". The message is the level-1 LMS public key. */")
+	parts.push(lmsCArray("rfc8554_tc1_l0_pub", parsed.tc1l0.pub))
+	parts.push(lmsCArray("rfc8554_tc1_l0_msg", parsed.tc1l0.msg))
+	parts.push(lmsCArray("rfc8554_tc1_l0_sig", parsed.tc1l0.sig))
+	parts.push("/* RFC 8554 Appendix F test case 1 level 1, q=" + parsed.tc1l1.q + ". */")
+	parts.push(lmsCArray("rfc8554_tc1_l1_pub", parsed.tc1l1.pub))
+	parts.push(lmsCArray("rfc8554_tc1_l1_msg", parsed.tc1l1.msg))
+	parts.push(lmsCArray("rfc8554_tc1_l1_sig", parsed.tc1l1.sig))
+	parts.push("/* RFC 8554 Appendix F test case 2 level 1, q=" + parsed.tc2l1.q + ". SEED lines " + parsed.tc2l1.seedLines + ", I lines " + parsed.tc2l1.ILines + ". */")
+	parts.push(lmsCArray("rfc8554_tc2_l1_seed", parsed.tc2l1.seed))
+	parts.push(lmsCArray("rfc8554_tc2_l1_I", parsed.tc2l1.I))
+	parts.push("static const uint32_t rfc8554_tc2_l1_q = " + parsed.tc2l1.q + "u;")
+	parts.push(lmsCArray("rfc8554_tc2_l1_pub", parsed.tc2l1.pub))
+	parts.push(lmsCArray("rfc8554_tc2_l1_msg", parsed.tc2l1.msg))
+	parts.push(lmsCArray("rfc8554_tc2_l1_sig", parsed.tc2l1.sig))
+	parts.push("/* NIST ACVP-Server " + acvpCommit + " " + nist.lmsRel + " WhenGivenDefaultOptionsHeight05, LMS_SHA256_M32_H5 / LMOTS_SHA256_N32_W8. I and SEED are 0. */")
+	parts.push(lmsCArray("rfc8554_nist_zero_I", nist.zeroI))
+	parts.push(lmsCArray("rfc8554_nist_zero_seed", nist.zeroSeed))
+	parts.push(lmsCArray("rfc8554_nist_zero_pub", nist.zeroPub))
+	parts.push("/* NIST ACVP-Server " + acvpCommit + " " + nist.otsRel + " ShouldPublicKeyGenKat, LMOTS_SHA256_N32_W8, q=" + nist.otsQ + ". */")
+	parts.push(lmsCArray("rfc8554_nist_ots_I", nist.otsI))
+	parts.push(lmsCArray("rfc8554_nist_ots_seed", nist.otsSeed))
+	parts.push("static const uint32_t rfc8554_nist_ots_q = " + nist.otsQ + "u;")
+	parts.push(lmsCArray("rfc8554_nist_ots_K", nist.otsK))
+	parts.push("/* cisco/hash-sigs " + hsCommit + " demo. key.pub is a 4-byte HSS L=1 prefix plus the LMS public key. msg.bin.sig is a 4-byte Nspk=0 prefix plus the LMS signature at q=0. I and SEED are the genkey seed= and i= arguments. */")
+	parts.push(lmsCArray("rfc8554_hs_I", hs.I))
+	parts.push(lmsCArray("rfc8554_hs_seed", hs.seed))
+	parts.push(lmsCArray("rfc8554_hs_msg", hs.msg))
+	parts.push(lmsCArray("rfc8554_hs_pub", hs.pub))
+	parts.push(lmsCArray("rfc8554_hs_sig", hs.sig))
+	parts.push("static const uint32_t rfc8554_hs_q = 0u;")
+	parts.push("#endif")
+	const file = path.join(root, "common/crypto/sign/lms/test/rfc8554.h")
+	fs.writeFileSync(file, gpl + "\n" + parts.join("\n") + "\n")
+	console.log("lms tc1-l0 q=" + parsed.tc1l0.q + " tc1-l1 q=" + parsed.tc1l1.q + " tc2-l1 q=" + parsed.tc2l1.q)
+	console.log("lms nist zero pub " + nist.zeroPub.length + " ots K " + nist.otsK.length)
+	console.log("lms hash-sigs msg " + hs.msg.length + " pub " + hs.pub.length + " sig " + hs.sig.length)
+	console.log("wrote " + path.relative(root, file))
 }
 

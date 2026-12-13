@@ -18,9 +18,9 @@
  *                                                                         *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
-/* Host known answer. Not linked into the firmware.
- * LMS_SHA256_M32_H5 / LMOTS_SHA256_N32_W8, seed 0x11 * 32, message "miniPhi".
- * The digest locks those bytes. persist is RAM-only: this is a test key. */
+/* Host vectors. Not linked into the firmware.
+ * LMS_SHA256_M32_H5 / LMOTS_SHA256_N32_W8.
+ * A 48-byte keygen seed is SEED then I. persist is RAM-only: a test key. */
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -42,6 +42,7 @@
 #include <crypto/ct.h>
 #include <crypto/lms.h>
 #include <hostcrypto.h>
+#include "rfc8554.h"
 
 void test_printk(const char *fmt, ...) {
 	va_list ap;
@@ -65,67 +66,172 @@ static mp_ret_t _lms_testkey_persist(const mp_crypto_lms_priv_t *priv, void *use
 	return(TRUE);
 }
 
+static int _eq(const char *what, const void *a, const void *b, unsigned int n) {
+	if(memcmp(a, b, n) != 0)
+		return(host_fail(what));
+	host_valid_n++;
+	return(0);
+}
+
+static int _yes(const char *what, mp_bool_t v) {
+	if(v != YES)
+		return(host_fail(what));
+	host_valid_n++;
+	return(0);
+}
+
+static int _no(const char *what, mp_bool_t v) {
+	if(v == YES)
+		return(host_fail(what));
+	host_invalid_n++;
+	return(0);
+}
+
+/* seed48 is SEED || I. */
+static int _key48(const char *what, const uint8_t seed[32], const uint8_t I[16], const uint8_t *pub_exp, mp_crypto_lms_priv_t *sk, uint8_t *pub) {
+	uint8_t in[48];
+
+	memcpy(in, seed, 32);
+	memcpy(in + 32, I, 16);
+	if(mp_crypto_lms_keypair(in, sizeof(in), sk, pub) != TRUE)
+		return(host_fail(what));
+	if(memcmp(sk->seed, seed, 32) != 0 || memcmp(sk->I, I, 16) != 0 || sk->q != 0)
+		return(host_fail(what));
+	return(_eq(what, pub, pub_exp, MP_CRYPTO_LMS_PUB));
+}
+
+static int _sign_at(const char *what, mp_crypto_lms_priv_t *sk, uint32_t q, const void *msg, unsigned int len, const uint8_t *sig_exp, uint8_t *sig) {
+	sk->q = q;
+	sk->persist = _lms_testkey_persist;
+	sk->load = NULL;
+	sk->user = NULL;
+	if(mp_crypto_lms_sign(sk, msg, len, sig) != MP_CRYPTO_LMS_SIG)
+		return(host_fail(what));
+	if(sk->q != q + 1)
+		return(host_fail(what));
+	return(_eq(what, sig, sig_exp, MP_CRYPTO_LMS_SIG));
+}
+
+static int _flips(const char *what, const uint8_t *pub, const uint8_t *msg, unsigned int len, const uint8_t *sig) {
+	uint8_t bad[MP_CRYPTO_LMS_SIG];
+	uint8_t pk[MP_CRYPTO_LMS_PUB];
+	uint8_t mcopy[256];
+
+	if(!len || len > sizeof(mcopy))
+		return(host_fail(what));
+	memcpy(bad, sig, sizeof(bad));
+	bad[20] ^= 1;
+	if(_no(what, mp_crypto_lms_verify(pub, msg, len, bad, MP_CRYPTO_LMS_SIG)))
+		return(1);
+	memcpy(mcopy, msg, len);
+	mcopy[len - 1] ^= 1;
+	if(_no(what, mp_crypto_lms_verify(pub, mcopy, len, sig, MP_CRYPTO_LMS_SIG)))
+		return(1);
+	memcpy(pk, pub, sizeof(pk));
+	pk[30] ^= 1;
+	if(_no(what, mp_crypto_lms_verify(pk, msg, len, sig, MP_CRYPTO_LMS_SIG)))
+		return(1);
+	if(_no(what, mp_crypto_lms_verify(pub, msg, len, sig, MP_CRYPTO_LMS_SIG - 1)))
+		return(1);
+	if(_no(what, mp_crypto_lms_verify(pub, msg, len, sig, MP_CRYPTO_LMS_SIG + 1)))
+		return(1);
+	if(_no(what, mp_crypto_lms_verify(pub, msg, len, sig, 0)))
+		return(1);
+	return(0);
+}
+
+/* A 32-byte seed must not publish any 16-byte window of SEED as I. */
+static int _i32(void) {
+	mp_crypto_lms_priv_t sk;
+	uint8_t pub[MP_CRYPTO_LMS_PUB];
+	uint8_t pre[35];
+	uint8_t dig[32];
+	unsigned int off;
+
+	if(mp_crypto_lms_keypair(rfc8554_tc2_l1_seed, 32, &sk, pub) != TRUE)
+		return(host_fail("lms i32 keypair"));
+	memcpy(pre, rfc8554_tc2_l1_seed, 32);
+	pre[32] = 0xff;
+	pre[33] = 0xff;
+	pre[34] = 0xff;
+	mp_crypto_sha256(pre, sizeof(pre), dig);
+	if(memcmp(sk.I, dig, 16) != 0 || memcmp(pub + 8, dig, 16) != 0)
+		return(host_fail("lms i32 derive"));
+	if(memcmp(sk.seed, rfc8554_tc2_l1_seed, 32) != 0)
+		return(host_fail("lms i32 seed"));
+	for(off = 0; off + 16 <= 32; off++) {
+		if(memcmp(rfc8554_tc2_l1_seed + off, pub + 8, 16) == 0)
+			return(host_fail("lms i32 window"));
+	}
+	host_valid_n++;
+	return(0);
+}
+
+static int _ots(void) {
+	uint8_t K[MP_CRYPTO_LMS_N];
+
+#ifdef MP_CRYPTO_SCA
+	if(_sca_begin(rfc8554_nist_ots_I, rfc8554_nist_ots_seed) != TRUE)
+		return(host_fail("lms ots sca"));
+#endif
+	_lmots_pub(K, rfc8554_nist_ots_I, rfc8554_nist_ots_q, rfc8554_nist_ots_seed);
+#ifdef MP_CRYPTO_SCA
+	_sca_end();
+#endif
+	return(_eq("lms ots K", K, rfc8554_nist_ots_K, sizeof(K)));
+}
+
 int main(void) {
 	mp_crypto_lms_priv_t sk;
-	uint8_t seed[32];
 	uint8_t pub[MP_CRYPTO_LMS_PUB];
 	uint8_t sig[MP_CRYPTO_LMS_SIG];
 	uint8_t sig2[MP_CRYPTO_LMS_SIG];
-	uint8_t bad[MP_CRYPTO_LMS_SIG];
-	uint8_t pk[MP_CRYPTO_LMS_PUB];
-	uint8_t dig[32];
-	static const uint8_t exp_pub[32] = {
-		0xe9, 0x12, 0x92, 0xd0, 0x9e, 0xe5, 0x32, 0xd1,
-		0xcb, 0xdc, 0x01, 0xf7, 0xf7, 0x59, 0xa2, 0x29,
-		0xb8, 0x7d, 0xb2, 0xcc, 0xc8, 0x26, 0x80, 0x74,
-		0x5a, 0xf9, 0xd1, 0xec, 0x3f, 0x3b, 0x96, 0xfb
-	};
-	static const uint8_t exp_sig[32] = {
-		0xe8, 0xf8, 0xca, 0xd7, 0x57, 0xf6, 0xa1, 0x59,
-		0x3c, 0x22, 0xa2, 0x63, 0xb5, 0x27, 0x00, 0x0f,
-		0x74, 0x11, 0x0b, 0x6c, 0x7b, 0x73, 0x40, 0x7a,
-		0x89, 0x5d, 0xad, 0x83, 0x8e, 0x62, 0x73, 0xae
-	};
 
-	memset(seed, 0x11, sizeof(seed));
-	if(mp_crypto_lms_keypair(seed, 32, &sk, pub) != TRUE)
-		return(host_fail("lms keypair"));
-	sk.persist = _lms_testkey_persist;
-	sk.user = NULL;
-	if(mp_crypto_lms_sign(&sk, "miniPhi", 7, sig) != MP_CRYPTO_LMS_SIG)
-		return(host_fail("lms sign"));
-	if(sk.q != 1)
-		return(host_fail("lms q advance"));
-	mp_crypto_sha256(pub, sizeof(pub), dig);
-	if(memcmp(dig, exp_pub, 32) != 0)
-		return(host_fail("lms pub bytes"));
-	mp_crypto_sha256(sig, sizeof(sig), dig);
-	if(memcmp(dig, exp_sig, 32) != 0)
-		return(host_fail("lms sig bytes"));
-	if(mp_crypto_lms_verify(pub, "miniPhi", 7, sig, MP_CRYPTO_LMS_SIG) != YES)
-		return(host_fail("lms verify"));
-	host_valid_n++;
-	if(mp_crypto_lms_sign(&sk, "miniPhi", 7, sig2) != MP_CRYPTO_LMS_SIG)
+	if(_key48("lms tc2 pub", rfc8554_tc2_l1_seed, rfc8554_tc2_l1_I, rfc8554_tc2_l1_pub, &sk, pub))
+		return(1);
+	if(_sign_at("lms tc2 sig", &sk, rfc8554_tc2_l1_q, rfc8554_tc2_l1_msg, sizeof(rfc8554_tc2_l1_msg), rfc8554_tc2_l1_sig, sig))
+		return(1);
+	if(_yes("lms tc2 verify", mp_crypto_lms_verify(pub, rfc8554_tc2_l1_msg, sizeof(rfc8554_tc2_l1_msg), sig, MP_CRYPTO_LMS_SIG)))
+		return(1);
+
+	if(_key48("lms nist pub", rfc8554_nist_zero_seed, rfc8554_nist_zero_I, rfc8554_nist_zero_pub, &sk, pub))
+		return(1);
+
+	if(_key48("lms hs pub", rfc8554_hs_seed, rfc8554_hs_I, rfc8554_hs_pub, &sk, pub))
+		return(1);
+	if(_sign_at("lms hs sig", &sk, rfc8554_hs_q, rfc8554_hs_msg, sizeof(rfc8554_hs_msg), rfc8554_hs_sig, sig))
+		return(1);
+	if(mp_crypto_lms_sign(&sk, rfc8554_hs_msg, sizeof(rfc8554_hs_msg), sig2) != MP_CRYPTO_LMS_SIG)
 		return(host_fail("lms sign 2"));
-	if(sk.q != 2)
-		return(host_fail("lms q advance 2"));
-	if(memcmp(sig, sig2, MP_CRYPTO_LMS_SIG) == 0)
+	if(sk.q != rfc8554_hs_q + 2 || memcmp(sig, sig2, MP_CRYPTO_LMS_SIG) == 0)
 		return(host_fail("lms q"));
-	if(mp_crypto_lms_verify(pub, "miniPhi", 7, sig2, MP_CRYPTO_LMS_SIG) != YES)
-		return(host_fail("lms verify 2"));
-	if(mp_crypto_lms_verify(pub, "miniPhi", 7, sig, MP_CRYPTO_LMS_SIG) != YES)
-		return(host_fail("lms verify 1"));
-	memcpy(bad, sig, sizeof(bad));
-	bad[20] ^= 1;
-	if(mp_crypto_lms_verify(pub, "miniPhi", 7, bad, MP_CRYPTO_LMS_SIG) == YES)
-		return(host_fail("lms sig"));
-	if(mp_crypto_lms_verify(pub, "miniPhj", 7, sig, MP_CRYPTO_LMS_SIG) == YES)
-		return(host_fail("lms msg"));
-	memcpy(pk, pub, sizeof(pk));
-	pk[30] ^= 1;
-	if(mp_crypto_lms_verify(pk, "miniPhi", 7, sig, MP_CRYPTO_LMS_SIG) == YES)
-		return(host_fail("lms pk"));
-	host_invalid_n += 3;
+	if(_yes("lms verify 2", mp_crypto_lms_verify(pub, rfc8554_hs_msg, sizeof(rfc8554_hs_msg), sig2, MP_CRYPTO_LMS_SIG)))
+		return(1);
+	if(_yes("lms verify 1", mp_crypto_lms_verify(pub, rfc8554_hs_msg, sizeof(rfc8554_hs_msg), sig, MP_CRYPTO_LMS_SIG)))
+		return(1);
+
+	if(_yes("lms tc1 l0", mp_crypto_lms_verify(rfc8554_tc1_l0_pub, rfc8554_tc1_l0_msg, sizeof(rfc8554_tc1_l0_msg), rfc8554_tc1_l0_sig, sizeof(rfc8554_tc1_l0_sig))))
+		return(1);
+	if(_yes("lms tc1 l1", mp_crypto_lms_verify(rfc8554_tc1_l1_pub, rfc8554_tc1_l1_msg, sizeof(rfc8554_tc1_l1_msg), rfc8554_tc1_l1_sig, sizeof(rfc8554_tc1_l1_sig))))
+		return(1);
+	if(_yes("lms tc2 ext", mp_crypto_lms_verify(rfc8554_tc2_l1_pub, rfc8554_tc2_l1_msg, sizeof(rfc8554_tc2_l1_msg), rfc8554_tc2_l1_sig, sizeof(rfc8554_tc2_l1_sig))))
+		return(1);
+	if(_yes("lms hs ext", mp_crypto_lms_verify(rfc8554_hs_pub, rfc8554_hs_msg, sizeof(rfc8554_hs_msg), rfc8554_hs_sig, sizeof(rfc8554_hs_sig))))
+		return(1);
+
+	if(_flips("lms tc1 l0", rfc8554_tc1_l0_pub, rfc8554_tc1_l0_msg, sizeof(rfc8554_tc1_l0_msg), rfc8554_tc1_l0_sig))
+		return(1);
+	if(_flips("lms tc1 l1", rfc8554_tc1_l1_pub, rfc8554_tc1_l1_msg, sizeof(rfc8554_tc1_l1_msg), rfc8554_tc1_l1_sig))
+		return(1);
+	if(_flips("lms tc2", rfc8554_tc2_l1_pub, rfc8554_tc2_l1_msg, sizeof(rfc8554_tc2_l1_msg), rfc8554_tc2_l1_sig))
+		return(1);
+	if(_flips("lms hs", rfc8554_hs_pub, rfc8554_hs_msg, sizeof(rfc8554_hs_msg), rfc8554_hs_sig))
+		return(1);
+
+	if(_ots())
+		return(1);
+	if(_i32())
+		return(1);
 	host_report("lms");
 	return(0);
 }

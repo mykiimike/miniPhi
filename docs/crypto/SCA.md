@@ -53,6 +53,13 @@ values stay on masked SHA-256 until the step that publishes them. Off by
 default because of its cost: on the host, about 12 times masking alone
 for SLH-DSA and 130 times for LMS.
 
+LMS keeps SEED and I independent. A 48-byte seed is SEED then I. A
+32-byte seed sets I to the first 16 bytes of SHA-256(SEED || u16str(0xffff)
+|| 0xff). Under `MP_CRYPTO_SCA` that hash is the masked SHA-256 and I is
+opened, because the public key carries it. The LM-OTS randomizer C is
+SHA-256(I || u32str(q) || u16str(0xfffd) || 0xff || SEED) on the same
+masked hash when the setting is on.
+
 A masked key that is refreshed by each operation (ML-KEM, FrodoKEM, HQC,
 ECDSA P-256, Ed25519, ML-DSA) is written back once, at the end of a
 successful call. That write is not atomic. A caller that keeps the key in

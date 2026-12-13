@@ -33,9 +33,14 @@
 
 @brief Stateful hash-based signatures, RFC 8554, LMS_SHA256_M32_H5
 
-The private key is the 16-byte identifier I and a 32-byte seed; the LMOTS
-secrets x[i] and the randomizer C are derived from them by SHA-256, so the
-whole Merkle tree is rebuilt on demand. The public key is the root and the
+The stored private key is the 16-byte identifier I, a 32-byte seed and q.
+Key generation takes 32 or 48 bytes. 48 or more stores the first 32 as
+SEED and the next 16 as I. 32 to 47 stores the first 32 as SEED and sets
+I to the first 16 bytes of SHA-256(SEED || u16str(0xffff) || u8(0xff)).
+That preimage is 35 bytes, which neither x[i] nor C uses, so the published
+I does not reveal SEED. x[i] and C are SHA-256 of I, q and SEED, so the
+Merkle tree is rebuilt on demand. C is SHA-256(I || u32str(q) ||
+u16str(0xfffd) || u8(0xff) || SEED). The public key is the root and the
 signature is q, the LM-OTS signature and the authentication path.
 
 Each leaf q is used at most once. Sign reserves that leaf under the crypto
@@ -50,11 +55,12 @@ The seed and the LM-OTS private elements only enter SHA-256. Chain lengths
 come from the message hash and C, which travel in the signature. q is
 published in the signature. The page only verifies: it has no store for q.
 
-With MP_CRYPTO_SCA, I and the seed are Boolean shares for that operation
-and the hashes that derive x[i] and C run on the masked SHA-256.
-MP_CRYPTO_SCA_HASHSIG keeps the Winternitz steps below the revealed
-position on that hash. Otherwise the chain and the Merkle tree stay on
-plain SHA-256.
+With MP_CRYPTO_SCA, SEED is Boolean shares for that operation. A 32-byte
+keygen seed derives I on the masked SHA-256 and opens it, because the
+public key carries I. The hashes that derive x[i] and C run on that same
+hash, and SEED does not enter plain SHA-256. MP_CRYPTO_SCA_HASHSIG keeps
+the Winternitz steps below the revealed position on that hash. Otherwise
+the chain and the Merkle tree stay on plain SHA-256.
 
 @{
 */
@@ -136,12 +142,23 @@ static void _sca_end(void) {
 	mp_crypto_mask_stop(&_sca_rng);
 }
 
-static mp_ret_t _sca_begin(const uint8_t I[16], const uint8_t seed[32]) {
+/* SEED first. I is public and is shared only after the caller has it. */
+static mp_ret_t _sca_seed_on(const uint8_t seed[32]) {
 	if(mp_crypto_mask_start(&_sca_rng) != TRUE)
 		return(FALSE);
-	_sca_share(_sca_I[0], _sca_I[1], I, 16);
 	_sca_share(_sca_seed[0], _sca_seed[1], seed, 32);
 	_sca = 1;
+	return(TRUE);
+}
+
+static void _sca_I_on(const uint8_t I[16]) {
+	_sca_share(_sca_I[0], _sca_I[1], I, 16);
+}
+
+static mp_ret_t _sca_begin(const uint8_t I[16], const uint8_t seed[32]) {
+	if(_sca_seed_on(seed) != TRUE)
+		return(FALSE);
+	_sca_I_on(I);
 	return(TRUE);
 }
 
@@ -181,6 +198,50 @@ static void _sca_seed_hash_shares(uint8_t out0[32], uint8_t out1[32], const uint
 	mp_crypto_wipe(m0, sizeof(m0));
 	mp_crypto_wipe(m1, sizeof(m1));
 	mp_crypto_wipe(&ctx, sizeof(ctx));
+}
+
+/* SHA-256(SEED || suf) on the SEED shares. suflen is at most 8.
+ * I is not an input. SEED stays shared. */
+static void _sca_seed_suffix_shares(uint8_t out0[32], uint8_t out1[32], const uint8_t *suf, unsigned int suflen) {
+	uint8_t m0[32 + 8], m1[32 + 8];
+	mp_crypto_mask_sha256_t ctx;
+	unsigned int i, n;
+
+	if(!_sca) {
+		mp_crypto_wipe(out0, 32);
+		mp_crypto_wipe(out1, 32);
+		return;
+	}
+	_sca_refresh(_sca_seed[0], _sca_seed[1], 32);
+	memcpy(m0, _sca_seed[0], 32);
+	memcpy(m1, _sca_seed[1], 32);
+	mp_crypto_mask_fill(&_sca_rng, m1 + 32, suflen);
+	for(i = 0; i < suflen; i++)
+		m0[32 + i] = (uint8_t)mp_ct_barrier((uint32_t)suf[i] ^ m1[32 + i]);
+	n = 32 + suflen;
+	mp_crypto_mask_sha256_init(&ctx);
+	mp_crypto_mask_sha256_update(&ctx, &_sca_rng, m0, m1, n);
+	mp_crypto_mask_sha256_final(&ctx, &_sca_rng, out0, out1);
+	_sca_probe(out0, 32);
+	mp_crypto_wipe(m0, sizeof(m0));
+	mp_crypto_wipe(m1, sizeof(m1));
+	mp_crypto_wipe(&ctx, sizeof(ctx));
+}
+
+/* First 16 bytes of SHA-256(SEED || u16str(0xffff) || u8(0xff)).
+ * The other 16 bytes of the digest are not opened. I is public. */
+static void _sca_I_from_seed(uint8_t I[16]) {
+	uint8_t suf[3];
+	uint8_t a[32], b[32];
+
+	_u16(suf, 0xffff);
+	suf[2] = 0xff;
+	_sca_seed_suffix_shares(a, b, suf, 3);
+	_sca_recombine(I, a, b, 16);
+	mp_ct_public_mem(I, 16);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(b, sizeof(b));
+	mp_crypto_wipe(suf, sizeof(suf));
 }
 
 /* Recombines. The caller marks the bytes public when they are published. */
@@ -287,26 +348,30 @@ static void _lmots_x(uint8_t out[MP_CRYPTO_LMS_N], const uint8_t I[16], uint32_t
 }
 #endif
 
-/* the randomizer C for leaf q from the seed; varies with q */
+/* C = SHA-256(I || u32str(q) || u16str(0xfffd) || u8(0xff) || SEED).
+ * 0xfffd is the randomizer index, then the same 0xff byte as x[i]. */
 static void _lmots_c(uint8_t out[MP_CRYPTO_LMS_N], const uint8_t I[16], uint32_t q, const uint8_t seed[32]) {
 #ifdef MP_CRYPTO_SCA
-	uint8_t pre[6];
+	uint8_t pre[7];
 
 	(void)I;
 	(void)seed;
 	_u32(pre, q);
-	_u16(pre + 4, 0xfffe);
-	_sca_seed_hash(out, pre, 6);
+	_u16(pre + 4, 0xfffd);
+	pre[6] = 0xff;
+	_sca_seed_hash(out, pre, 7);
 #else
-	uint8_t q4[4], tag[2];
+	uint8_t q4[4], tag[2], one[1];
 	mp_crypto_sha256_t ctx;
 
 	_u32(q4, q);
-	_u16(tag, 0xfffe);
+	_u16(tag, 0xfffd);
+	one[0] = 0xff;
 	mp_crypto_sha256_init(&ctx);
 	mp_crypto_sha256_update(&ctx, I, 16);
 	mp_crypto_sha256_update(&ctx, q4, 4);
 	mp_crypto_sha256_update(&ctx, tag, 2);
+	mp_crypto_sha256_update(&ctx, one, 1);
 	mp_crypto_sha256_update(&ctx, seed, 32);
 	mp_crypto_sha256_final(&ctx, out);
 	mp_crypto_wipe(&ctx, sizeof(ctx));
@@ -448,8 +513,33 @@ static void _wipe(void) {
 	mp_crypto_wipe(_nxt, sizeof(_nxt));
 }
 
+/* I from a 32-byte SEED. Under MP_CRYPTO_SCA, SEED is already shared
+ * and the hash does not read the plaintext. */
+static void _lms_I_derive(uint8_t I[16], const uint8_t seed[32]) {
+#ifdef MP_CRYPTO_SCA
+	(void)seed;
+	_sca_I_from_seed(I);
+#else
+	uint8_t suf[3];
+	uint8_t dig[32];
+	mp_crypto_sha256_t ctx;
+
+	_u16(suf, 0xffff);
+	suf[2] = 0xff;
+	mp_crypto_sha256_init(&ctx);
+	mp_crypto_sha256_update(&ctx, seed, 32);
+	mp_crypto_sha256_update(&ctx, suf, 3);
+	mp_crypto_sha256_final(&ctx, dig);
+	memcpy(I, dig, 16);
+	mp_crypto_wipe(&ctx, sizeof(ctx));
+	mp_crypto_wipe(dig, sizeof(dig));
+	mp_crypto_wipe(suf, sizeof(suf));
+#endif
+}
+
 static mp_ret_t _lms_keypair_locked(const void *seed, unsigned int seedlen, void *priv, void *pub) {
 	mp_crypto_lms_priv_t *sk = priv;
+	const uint8_t *s = seed;
 	uint8_t *pk = pub;
 	uint8_t K[MP_CRYPTO_LMS_N];
 	unsigned int q, level, n, k;
@@ -458,11 +548,19 @@ static mp_ret_t _lms_keypair_locked(const void *seed, unsigned int seedlen, void
 	if(!seed || !priv || !pub || seedlen < 32)
 		return(FALSE);
 #ifdef MP_CRYPTO_SCA
-	if(_sca_begin((const uint8_t *)seed, (const uint8_t *)seed) != TRUE)
+	/* Share SEED before I exists, so the 32-byte derivation stays masked. */
+	if(_sca_seed_on(s) != TRUE)
 		return(FALSE);
 #endif
-	memcpy(sk->seed, seed, 32);
-	memcpy(sk->I, seed, 16);
+	memcpy(sk->seed, s, 32);
+	if(seedlen >= 48)
+		memcpy(sk->I, s + 32, 16);
+	else
+		_lms_I_derive(sk->I, sk->seed);
+	mp_ct_public_mem(sk->I, 16);
+#ifdef MP_CRYPTO_SCA
+	_sca_I_on(sk->I);
+#endif
 	sk->q = 0;
 	sk->persist = NULL;
 	sk->load = NULL;

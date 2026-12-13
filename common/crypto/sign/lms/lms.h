@@ -102,11 +102,17 @@
 	};
 
 	/**
-	 * FALSE when the seed is shorter than 32 bytes. Sets q to 0 and clears
-	 * persist, load and user. With MP_CRYPTO_SCA, also FALSE when the mask
-	 * generator has no entropy: priv and pub are then left untouched.
-	 * MP_CRYPTO_SCA_HASHSIG runs each LM-OTS chain on masked SHA-256 and
-	 * opens the chain end before the public-key hash.
+	 * FALSE when the seed is shorter than 32 bytes. A seed of 48 bytes or
+	 * more stores seed[0..31] as SEED and seed[32..47] as I. A seed of
+	 * 32..47 bytes stores seed[0..31] as SEED and sets I to the first 16
+	 * bytes of SHA-256(SEED || u16str(0xffff) || u8(0xff)). The stored key
+	 * stays I || SEED || q (52 bytes). Sets q to 0 and clears persist,
+	 * load and user. With MP_CRYPTO_SCA, also FALSE when the mask
+	 * generator has no entropy: priv and pub are then left untouched, and
+	 * the 32-byte I derivation runs on the masked SHA-256. SEED does not
+	 * enter plain SHA-256 on that path. MP_CRYPTO_SCA_HASHSIG runs each
+	 * LM-OTS chain on masked SHA-256 and opens the chain end before the
+	 * public-key hash.
 	 */
 	mp_ret_t mp_crypto_lms_keypair(const void *seed, unsigned int seedlen, void *priv, void *pub);
 	/**
