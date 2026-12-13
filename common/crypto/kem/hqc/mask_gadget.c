@@ -32,59 +32,11 @@ static uint32_t _bit64(uint64_t w, uint32_t b) {
 	return((word >> (b & 31u)) & 1u);
 }
 
-static uint32_t _sca_load32(const uint8_t *p) {
-	return((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
-}
-
-static void _sca_store32(uint8_t *p, uint32_t w) {
-	p[0] = (uint8_t)w;
-	p[1] = (uint8_t)(w >> 8);
-	p[2] = (uint8_t)(w >> 16);
-	p[3] = (uint8_t)(w >> 24);
-}
-
 static uint8_t _byte_at(const uint64_t *in, unsigned i) {
 	uint64_t w = in[i >> 3];
 	unsigned s = (i & 7u) * 8u;
 
 	return((uint8_t)(w >> s));
-}
-
-static uint64_t _sca_b64(uint64_t x) {
-	uint32_t lo = mp_ct_barrier((uint32_t)x);
-	uint32_t hi = mp_ct_barrier((uint32_t)(x >> 32));
-
-	return(((uint64_t)hi << 32) | lo);
-}
-
-/* Zero p and a register between the two shares of one value. The asm keeps
- * the clear: the next share must not inherit the register, or the bus
- * records HD(x0, x1), the Hamming weight of the secret. */
-static void _sca_gap(void *p, unsigned n) {
-	uint32_t z = mp_ct_barrier(0);
-
-	if(p && n)
-		mp_crypto_wipe(p, n);
-	__asm__ volatile("" : "+r"(z) :: "memory");
-}
-
-/* Refresh Boolean shares of n bytes, n a multiple of 4 and at most 40.
- * Share 0 is updated over the whole span, then share 1. */
-static void _sca_refresh_bytes(mp_crypto_mask_rng_t *rng, uint8_t *a, uint8_t *b, unsigned n) {
-	uint32_t mask[10];
-	unsigned i, nw = n >> 2;
-
-	for(i = 0; i < nw; i++) {
-		uint32_t m = mp_crypto_mask_word(rng);
-
-		mask[i] = m;
-		_sca_store32(a + 4u * i, mp_ct_barrier(_sca_load32(a + 4u * i) ^ m));
-	}
-	_sca_gap(0, 0);
-	for(i = 0; i < nw; i++)
-		_sca_store32(b + 4u * i, mp_ct_barrier(_sca_load32(b + 4u * i) ^ mask[i]));
-	_sca_gap(mask, sizeof(mask));
-	MP_CRYPTO_MASK_PROBE(_sca_load32(a));
 }
 
 /* Same refresh on the n-bit vector. Masks sit in _sca_rot, which the
@@ -96,12 +48,12 @@ static void _sca_refresh_vec(mp_crypto_mask_rng_t *rng, uint64_t *a, uint64_t *b
 		uint64_t m = ((uint64_t)mp_crypto_mask_word(rng) << 32) | mp_crypto_mask_word(rng);
 
 		_sca_rot[w] = m;
-		a[w] = _sca_b64(a[w] ^ m);
+		a[w] = mp_ct_barrier64(a[w] ^ m);
 	}
-	_sca_gap(0, 0);
+	mp_crypto_mask_gap(0, 0);
 	for(w = 0; w < _NW; w++)
-		b[w] = _sca_b64(b[w] ^ _sca_rot[w]);
-	_sca_gap(_sca_rot, sizeof(_sca_rot));
+		b[w] = mp_ct_barrier64(b[w] ^ _sca_rot[w]);
+	mp_crypto_mask_gap(_sca_rot, sizeof(_sca_rot));
 }
 
 #if MP_CRYPTO_SCA_SHUFFLE
@@ -210,7 +162,7 @@ static void _sca_mul_vec(uint64_t *o, const uint64_t *dense, const uint64_t *y) 
 	o[_NW - 1] &= (uint64_t)_RED;
 	if(_sca_mul_probe)
 		MP_CRYPTO_MASK_PROBE((uint32_t)o[0]);
-	_sca_gap(_sca_rot, sizeof(_sca_rot));
+	mp_crypto_mask_gap(_sca_rot, sizeof(_sca_rot));
 }
 
 /* Two products by the same public vector. A fresh mask word sits between them so the probe distance is not HD of the two shares. */
@@ -244,7 +196,7 @@ static void _sca_gf_mul(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t
 
 static void _sca_gf_sqr(uint32_t z[2], const uint32_t a[2]) {
 	z[0] = _gf_mul((uint8_t)(a[0] & 0xffu), (uint8_t)(a[0] & 0xffu));
-	_sca_gap(0, 0);
+	mp_crypto_mask_gap(0, 0);
 	z[1] = _gf_mul((uint8_t)(a[1] & 0xffu), (uint8_t)(a[1] & 0xffu));
 }
 
@@ -255,161 +207,37 @@ static void _sca_gf_inv(mp_crypto_mask_rng_t *rng, uint32_t r[2], const uint32_t
 	r[0] = 1;
 	r[1] = 0;
 	b[0] = a[0] & 0xffu;
-	_sca_gap(0, 0);
+	mp_crypto_mask_gap(0, 0);
 	b[1] = a[1] & 0xffu;
 	for(i = 0; i < 7; i++) {
 		uint32_t t[2];
 
 		_sca_gf_sqr(t, b);
 		b[0] = t[0];
-		_sca_gap(0, 0);
+		mp_crypto_mask_gap(0, 0);
 		b[1] = t[1];
 		_sca_gf_mul(rng, t, r, b);
 		r[0] = t[0];
-		_sca_gap(0, 0);
+		mp_crypto_mask_gap(0, 0);
 		r[1] = t[1];
 	}
 }
 
-static void _sca_or(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], const uint32_t y[2]) {
-	uint32_t u[2], a[2];
-
-	u[0] = x[0] ^ y[0];
-	u[1] = x[1] ^ y[1];
-	mp_crypto_mask_and(rng, a, x, y);
-	z[0] = u[0] ^ a[0];
-	z[1] = u[1] ^ a[1];
-}
-
-static void _sca_bit_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t bit[2]) {
-	uint32_t b[2], z[2];
-
-	b[0] = bit[0] & 1u;
-	_sca_gap(0, 0);
-	b[1] = bit[1] & 1u;
-	mp_crypto_mask_refresh(rng, b);
-	z[0] = 0;
-	z[1] = 0;
-	mp_crypto_mask_sub(rng, m, z, b);
-}
-
-static void _sca_eq_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t x[2], const uint32_t y[2]) {
-	uint32_t v[2];
-	unsigned sh;
-
-	v[0] = x[0] ^ y[0];
-	v[1] = x[1] ^ y[1];
-	for(sh = 1; sh < 32u; sh <<= 1) {
-		uint32_t t[2], both[2];
-
-		t[0] = v[0] >> sh;
-		t[1] = v[1] >> sh;
-		mp_crypto_mask_and(rng, both, v, t);
-		v[0] = (v[0] ^ t[0]) ^ both[0];
-		v[1] = (v[1] ^ t[1]) ^ both[1];
-	}
-	v[0] = (v[0] & 1u) ^ 1u;
-	_sca_gap(0, 0);
-	v[1] &= 1u;
-	_sca_bit_mask(rng, m, v);
-}
-
-static void _sca_select(mp_crypto_mask_rng_t *rng, uint32_t dst[2], const uint32_t mask[2], const uint32_t a[2], const uint32_t b[2]) {
-	uint32_t d[2], m[2];
-
-	d[0] = a[0] ^ b[0];
-	d[1] = a[1] ^ b[1];
-	mp_crypto_mask_and(rng, m, d, mask);
-	dst[0] = b[0] ^ m[0];
-	dst[1] = b[1] ^ m[1];
-}
-
+/* The Reed-Solomon symbol is one byte. The full-word nonzero mask would treat the high bits. */
 static void _sca_nz_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t v[2]) {
-	uint32_t b[2], z[2], eq[2];
+	uint32_t b[2];
 
 	b[0] = v[0] & 0xffu;
 	b[1] = v[1] & 0xffu;
-	z[0] = 0;
-	z[1] = 0;
-	_sca_eq_mask(rng, eq, b, z);
-	m[0] = ~eq[0];
-	m[1] = eq[1];
-}
-
-static void _sca_msb(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t v[2]) {
-	uint32_t sb[2];
-
-	sb[0] = v[0] >> 31;
-	_sca_gap(0, 0);
-	sb[1] = v[1] >> 31;
-	_sca_bit_mask(rng, m, sb);
-	mp_crypto_wipe(sb, sizeof(sb));
+	mp_crypto_mask_nz_mask(rng, m, b);
 }
 
 static void _sca_zero_ff(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t a[2]) {
 	uint32_t v[2];
 
 	v[0] = a[0] & 0xffu;
-	_sca_gap(0, 0);
+	mp_crypto_mask_gap(0, 0);
 	v[1] = a[1] & 0xffu;
 	mp_crypto_mask_zero_mask(rng, m, v);
-}
-
-static void _sca_mul_pub(mp_crypto_mask_rng_t *rng, uint32_t lo[2], uint32_t hi[2], const uint32_t a[2], uint32_t pub) {
-	uint64_t acc[2];
-	uint32_t bit;
-
-	acc[0] = 0;
-	acc[1] = 0;
-	for(bit = 0; bit < 32u; bit++) {
-		if((pub >> bit) & 1u) {
-			uint64_t term[2];
-			uint32_t k;
-
-			term[0] = a[0];
-			term[1] = a[1];
-			for(k = 0; k < bit; k++) {
-				term[0] <<= 1;
-				term[1] <<= 1;
-			}
-			mp_crypto_mask_add64(rng, acc, acc, term);
-		}
-	}
-	if(lo) {
-		lo[0] = (uint32_t)acc[0];
-		lo[1] = (uint32_t)acc[1];
-	}
-	if(hi) {
-		hi[0] = (uint32_t)(acc[0] >> 32);
-		hi[1] = (uint32_t)(acc[1] >> 32);
-	}
-	mp_crypto_wipe(acc, sizeof(acc));
-}
-
-static void _sca_barrett(mp_crypto_mask_rng_t *rng, uint32_t r[2], const uint32_t a[2]) {
-	uint32_t q[2], qn[2], diff[2], m[2], nn[2];
-
-	_sca_mul_pub(rng, 0, q, a, _MU);
-	_sca_mul_pub(rng, qn, 0, q, _N);
-	mp_crypto_mask_sub(rng, r, a, qn);
-	nn[0] = _N;
-	nn[1] = 0;
-	mp_crypto_mask_sub(rng, diff, r, nn);
-	_sca_msb(rng, m, diff);
-	_sca_select(rng, r, m, r, diff);
-	mp_crypto_wipe(q, sizeof(q));
-	mp_crypto_wipe(qn, sizeof(qn));
-	mp_crypto_wipe(diff, sizeof(diff));
-	mp_crypto_wipe(m, sizeof(m));
-}
-
-static void _sca_mulhi(mp_crypto_mask_rng_t *rng, uint32_t r[2], const uint32_t a[2], uint32_t pub) {
-	uint32_t hi[2];
-
-	_sca_mul_pub(rng, 0, hi, a, pub);
-	r[0] = hi[0];
-	_sca_gap(0, 0);
-	r[1] = hi[1];
-	mp_crypto_wipe(hi, sizeof(hi));
 }
 

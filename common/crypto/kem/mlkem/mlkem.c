@@ -528,19 +528,6 @@ static mp_bool_t _hash_ok(const uint8_t *dk);
 	#error ML-KEM masked PRF buffer is short
 #endif
 
-/** Zero the registers, and p, so the next share does not reuse a temporary that still holds this one. */
-static void _gap(void *p, size_t n) {
-	uint32_t r0, r1, r2, r3;
-
-	r0 = mp_ct_barrier(0);
-	r1 = mp_ct_barrier(0);
-	r2 = mp_ct_barrier(0);
-	r3 = mp_ct_barrier(0);
-	__asm__ volatile("" : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
-	if(p && n)
-		mp_crypto_wipe(p, n);
-}
-
 /** Uniform in [0, q). The rejection is on fresh mask words only. */
 static uint32_t _rand_q(mp_crypto_mask_rng_t *rng) {
 	uint32_t w;
@@ -595,10 +582,10 @@ static void _shares_refresh(mp_crypto_mask_rng_t *rng, uint8_t *dk) {
 
 	for(i = 0; i < _K; i++)
 		_decode(_s[i], dk + (unsigned)i * MP_CRYPTO_MLKEM_POLY12, 12, _N);
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	for(i = 0; i < _K; i++)
 		_decode(_e[i], dk + _S1_OFF + (unsigned)i * MP_CRYPTO_MLKEM_POLY12, 12, _N);
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	for(i = 0; i < _K; i++) {
 		for(n = 0; n < _N; n++) {
 			int16_t r = (int16_t)_rand_q(rng);
@@ -608,26 +595,26 @@ static void _shares_refresh(mp_crypto_mask_rng_t *rng, uint8_t *dk) {
 			MP_CRYPTO_MASK_PROBE((uint32_t)(uint16_t)_s[i][n]);
 		}
 	}
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	for(i = 0; i < _K; i++) {
 		for(n = 0; n < _N; n++)
 			_e[i][n] = _sub(_e[i][n], _t[i][n]);
 	}
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	for(i = 0; i < _K; i++)
 		_encode(dk + (unsigned)i * MP_CRYPTO_MLKEM_POLY12, _s[i], 12, _N);
-	_gap(_s, sizeof(_s));
+	mp_crypto_mask_gap(_s, sizeof(_s));
 	for(i = 0; i < _K; i++)
 		_encode(dk + _S1_OFF + (unsigned)i * MP_CRYPTO_MLKEM_POLY12, _e[i], 12, _N);
-	_gap(_e, sizeof(_e));
-	_gap(_t, sizeof(_t));
+	mp_crypto_mask_gap(_e, sizeof(_e));
+	mp_crypto_mask_gap(_t, sizeof(_t));
 	for(n = 0; n < 32; n++)
 		rz[n] = (uint8_t)mp_crypto_mask_word(rng);
 	for(n = 0; n < 32; n++) {
 		dk[_Z_OFF + n] = (uint8_t)mp_ct_barrier((uint32_t)dk[_Z_OFF + n] ^ rz[n]);
 		MP_CRYPTO_MASK_PROBE(dk[_Z_OFF + n]);
 	}
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	for(n = 0; n < 32; n++)
 		dk[_Z1_OFF + n] = (uint8_t)mp_ct_barrier((uint32_t)dk[_Z1_OFF + n] ^ rz[n]);
 	mp_crypto_wipe(rz, sizeof(rz));
@@ -722,7 +709,7 @@ static void _bit_at(uint32_t bit[2], const uint8_t *b0, const uint8_t *b1, unsig
 	unsigned int sh = idx & 7u;
 
 	bit[0] = mp_ct_barrier((b0[idx >> 3] >> sh) & 1u);
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	bit[1] = mp_ct_barrier((b1[idx >> 3] >> sh) & 1u);
 }
 
@@ -749,7 +736,7 @@ static void _bin_wrap(unsigned int d, uint32_t *lo, uint32_t *hi) {
 
 static void _bit31(uint32_t bit[2], const uint32_t d[2]) {
 	bit[0] = mp_ct_barrier((d[0] >> 31) & 1u);
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	bit[1] = mp_ct_barrier((d[1] >> 31) & 1u);
 }
 
@@ -869,17 +856,17 @@ static void _cbd_m(mp_crypto_mask_rng_t *rng, int16_t *f0, int16_t *f1, const ui
 		mp_crypto_mask_b2a_q(rng, y, (uint32_t)_Q);
 		f0[i] = _sub((int16_t)x[0], (int16_t)y[0]);
 		MP_CRYPTO_MASK_PROBE((uint32_t)(uint16_t)f0[i]);
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		_hold[0][i] = (int16_t)mp_ct_barrier(x[1]);
 		_hold[1][i] = (int16_t)mp_ct_barrier(y[1]);
 		mp_crypto_wipe(x, sizeof(x));
 		mp_crypto_wipe(y, sizeof(y));
 		mp_crypto_wipe(bit, sizeof(bit));
 	}
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	for(i = 0; i < _N; i++)
 		f1[i] = _sub(_hold[0][i], _hold[1][i]);
-	_gap(_hold, sizeof(_hold));
+	mp_crypto_mask_gap(_hold, sizeof(_hold));
 }
 
 /** w = v - INTT(s^T NTT(u)) on arithmetic shares, then Compress_1 into Boolean message shares. */
@@ -903,9 +890,9 @@ static void _open_m(mp_crypto_mask_rng_t *rng, const uint8_t *dk, const uint8_t 
 		int16_t *w = pass ? _t[1] : _t[0];
 
 		if(pass) {
-			_gap(_tmp, sizeof(_tmp));
-			_gap(_e[0], sizeof(_e[0]));
-			_gap(_s, sizeof(_s));
+			mp_crypto_mask_gap(_tmp, sizeof(_tmp));
+			mp_crypto_mask_gap(_e[0], sizeof(_e[0]));
+			mp_crypto_mask_gap(_s, sizeof(_s));
 		}
 		for(i = 0; i < _K; i++)
 			_decode(_s[i], sp + (unsigned)i * MP_CRYPTO_MLKEM_POLY12, 12, _N);
@@ -934,13 +921,13 @@ static void _open_m(mp_crypto_mask_rng_t *rng, const uint8_t *dk, const uint8_t 
 		unsigned int c = _perm_at((unsigned int)n);
 
 		x[0] = mp_ct_barrier((uint32_t)(uint16_t)_t[0][c]);
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		x[1] = mp_ct_barrier((uint32_t)(uint16_t)_t[1][c]);
 		mp_crypto_mask_a2b_q(rng, x, (uint32_t)_Q);
 		MP_CRYPTO_MASK_PROBE(x[0]);
 		_in_range(rng, bit, x, lo, hi);
 		_m0[c >> 3] |= (uint8_t)(bit[0] << (c & 7));
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		_m1[c >> 3] |= (uint8_t)(bit[1] << (c & 7));
 		mp_crypto_wipe(x, sizeof(x));
 		mp_crypto_wipe(bit, sizeof(bit));
@@ -965,7 +952,7 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 		_prf_m(rng, _prf0, _prf1, (unsigned)(64 * _ETA1), r0, r1, nonce++);
 		_cbd_m(rng, _t[0], _t[1], _prf0, _prf1, _ETA1);
 		_ntt(_t[0]);
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		_ntt(_t[1]);
 		for(i = 0; i < _K; i++) {
 			_basemul(_tmp, _a[j][i], _t[0]);
@@ -976,7 +963,7 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 		_basemul(_tmp, _v, _t[0]);
 		for(n = 0; n < _N; n++)
 			_e[0][n] = _add(_e[0][n], _tmp[n]);
-		_gap(_tmp, sizeof(_tmp));
+		mp_crypto_mask_gap(_tmp, sizeof(_tmp));
 		for(i = 0; i < _K; i++) {
 			_basemul(_tmp, _a[j][i], _t[1]);
 			for(n = 0; n < _N; n++)
@@ -985,7 +972,7 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 		_basemul(_tmp, _v, _t[1]);
 		for(n = 0; n < _N; n++)
 			_e[1][n] = _add(_e[1][n], _tmp[n]);
-		_gap(_tmp, sizeof(_tmp));
+		mp_crypto_mask_gap(_tmp, sizeof(_tmp));
 	}
 	for(i = 0; i < _K; i++) {
 		_prf_m(rng, _prf0, _prf1, (unsigned)(64 * _ETA2), r0, r1, nonce++);
@@ -993,7 +980,7 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 		_invntt(_u[i]);
 		for(n = 0; n < _N; n++)
 			_u[i][n] = _add(_u[i][n], _t[0][n]);
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		_invntt(_s[i]);
 		for(n = 0; n < _N; n++)
 			_s[i][n] = _add(_s[i][n], _t[1][n]);
@@ -1003,7 +990,7 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 	_invntt(_e[0]);
 	for(n = 0; n < _N; n++)
 		_e[0][n] = _add(_e[0][n], _t[0][n]);
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	_invntt(_e[1]);
 	for(n = 0; n < _N; n++)
 		_e[1][n] = _add(_e[1][n], _t[1][n]);
@@ -1015,11 +1002,11 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 		_bit_at(bit, _m0, _m1, c);
 		mp_crypto_mask_b2a_q(rng, bit, (uint32_t)_Q);
 		_e[0][c] = _add(_e[0][c], _mul((int16_t)mp_ct_barrier(bit[0]), lift));
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		_v[c] = (int16_t)mp_ct_barrier(bit[1]);
 		mp_crypto_wipe(bit, sizeof(bit));
 	}
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	for(n = 0; n < _N; n++)
 		_e[1][n] = _add(_e[1][n], _mul(_v[n], lift));
 	nonce = 0;
@@ -1036,7 +1023,7 @@ static void _ct_eq(mp_crypto_mask_rng_t *rng, uint32_t mis[2], const int16_t *a0
 		unsigned int c = _perm_at((unsigned int)n);
 
 		x[0] = mp_ct_barrier((uint32_t)(uint16_t)a0[c]);
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		x[1] = mp_ct_barrier((uint32_t)(uint16_t)a1[c]);
 		mp_crypto_mask_a2b_q(rng, x, (uint32_t)_Q);
 		MP_CRYPTO_MASK_PROBE(x[0]);
@@ -1054,16 +1041,16 @@ static void _nz_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t x[
 	unsigned int sh;
 
 	y[0] = ~x[0];
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	y[1] = x[1];
 	for(sh = 16; sh; sh >>= 1) {
 		t[0] = y[0] >> sh;
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		t[1] = y[1] >> sh;
 		mp_crypto_mask_and(rng, y, y, t);
 	}
 	b[0] = (y[0] & 1u) ^ 1u;
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	b[1] = y[1] & 1u;
 	mp_crypto_mask_refresh(rng, b);
 	z[0] = 0;
@@ -1082,19 +1069,19 @@ static void _fo_select(mp_crypto_mask_rng_t *rng, const uint32_t m[2]) {
 
 	for(i = 0; i < 32; i++)
 		d0[i] = (uint8_t)mp_ct_barrier((uint32_t)_g0[i] ^ _kb0[i]);
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	for(i = 0; i < 32; i++)
 		d1[i] = (uint8_t)mp_ct_barrier((uint32_t)_g1[i] ^ _kb1[i]);
-	_gap(NULL, 0);
+	mp_crypto_mask_gap(NULL, 0);
 	for(i = 0; i < 32; i++) {
 		uint32_t d[2], a[2];
 
 		d[0] = d0[i];
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		d[1] = d1[i];
 		mp_crypto_mask_and(rng, a, d, m);
 		_g0[i] = (uint8_t)mp_ct_barrier((uint32_t)_g0[i] ^ a[0]);
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		_g1[i] = (uint8_t)mp_ct_barrier((uint32_t)_g1[i] ^ a[1]);
 		MP_CRYPTO_MASK_PROBE(_g0[i]);
 		mp_crypto_wipe(d, sizeof(d));
@@ -1212,7 +1199,7 @@ static mp_ret_t _keypair_sca(const void *seed, unsigned int seedlen, void *priv,
 		_prf_m(&_rng, _prf0, _prf1, (unsigned)(64 * _ETA1), _g0 + 32, _g1 + 32, nonce++);
 		_cbd_m(&_rng, _t[0], _t[1], _prf0, _prf1, _ETA1);
 		_ntt(_t[0]);
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		_ntt(_t[1]);
 		_encode(dk + (unsigned)j * MP_CRYPTO_MLKEM_POLY12, _t[0], 12, _N);
 		_encode(dk + _S1_OFF + (unsigned)j * MP_CRYPTO_MLKEM_POLY12, _t[1], 12, _N);
@@ -1221,23 +1208,23 @@ static mp_ret_t _keypair_sca(const void *seed, unsigned int seedlen, void *priv,
 			for(n = 0; n < _N; n++)
 				_u[i][n] = _add(_u[i][n], _tmp[n]);
 		}
-		_gap(_tmp, sizeof(_tmp));
+		mp_crypto_mask_gap(_tmp, sizeof(_tmp));
 		for(i = 0; i < _K; i++) {
 			_basemul(_tmp, _a[i][j], _t[1]);
 			for(n = 0; n < _N; n++)
 				_e[i][n] = _add(_e[i][n], _tmp[n]);
 		}
-		_gap(_tmp, sizeof(_tmp));
+		mp_crypto_mask_gap(_tmp, sizeof(_tmp));
 	}
 	for(i = 0; i < _K; i++) {
 		_prf_m(&_rng, _prf0, _prf1, (unsigned)(64 * _ETA1), _g0 + 32, _g1 + 32, nonce++);
 		_cbd_m(&_rng, _t[0], _t[1], _prf0, _prf1, _ETA1);
 		_ntt(_t[0]);
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		_ntt(_t[1]);
 		for(n = 0; n < _N; n++)
 			_u[i][n] = _add(_u[i][n], _t[0][n]);
-		_gap(NULL, 0);
+		mp_crypto_mask_gap(NULL, 0);
 		for(n = 0; n < _N; n++)
 			_e[i][n] = _add(_e[i][n], _t[1][n]);
 	}

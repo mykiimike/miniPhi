@@ -874,13 +874,6 @@ static void b_split(mp_crypto_mask_rng_t *rng, uint8_t *a, uint8_t *b, const uin
 	b_refresh(rng, a, b, n);
 }
 
-/** Fresh random in a register, and a compiler barrier, between two shares. */
-static void _sca_scrub(mp_crypto_mask_rng_t *rng) {
-	uint32_t z = mp_ct_barrier(mp_crypto_mask_word(rng));
-
-	__asm__ volatile("" : "+r"(z) : : "memory");
-}
-
 /** a0 += r, a1 -= r mod L. r is uniform from 64 random bytes. */
 static void _sca_refresh_a(mp_crypto_mask_rng_t *rng, uint8_t a0[32], uint8_t a1[32]) {
 	uint8_t wide[64], r[32];
@@ -888,7 +881,7 @@ static void _sca_refresh_a(mp_crypto_mask_rng_t *rng, uint8_t a0[32], uint8_t a1
 	mp_crypto_mask_fill(rng, wide, 64);
 	sc_reduce(r, wide, 64);
 	sc_add_mod(a0, a0, r);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	sc_sub_mod(a1, a1, r);
 	mp_crypto_wipe(wide, sizeof(wide));
 	mp_crypto_wipe(r, sizeof(r));
@@ -902,7 +895,7 @@ static void _sca_refresh_p(mp_crypto_mask_rng_t *rng, uint8_t p0[32], uint8_t p1
 	mp_crypto_mask_fill(rng, m, 32);
 	for(i = 0; i < 32; i++)
 		p0[i] = (uint8_t)(p0[i] ^ m[i]);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < 32; i++)
 		p1[i] = (uint8_t)(p1[i] ^ m[i]);
 	mp_crypto_wipe(m, sizeof(m));
@@ -913,7 +906,7 @@ static void _sca_load(mp_crypto_mask_rng_t *rng, const uint8_t *sk, uint8_t a0[3
 	memcpy(p0, sk + _OFF_P0, 32);
 	memcpy(pub, sk + _OFF_PK, MP_CRYPTO_ED25519_PUB);
 	mp_ct_public_mem(pub, MP_CRYPTO_ED25519_PUB);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	memcpy(a1, sk + _OFF_A1, 32);
 	memcpy(p1, sk + _OFF_P1, 32);
 }
@@ -922,7 +915,7 @@ static void _sca_load(mp_crypto_mask_rng_t *rng, const uint8_t *sk, uint8_t a0[3
 static void _sca_commit(mp_crypto_mask_rng_t *rng, uint8_t *sk, const uint8_t a0[32], const uint8_t a1[32], const uint8_t p0[32], const uint8_t p1[32]) {
 	memcpy(sk + _OFF_A0, a0, 32);
 	memcpy(sk + _OFF_P0, p0, 32);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	memcpy(sk + _OFF_A1, a1, 32);
 	memcpy(sk + _OFF_P1, p1, 32);
 }

@@ -52,6 +52,14 @@ void test_printk(const char *fmt, ...) {
 #include <crypto/ct.h>
 #include "../../../ct/ct.c"
 #include "../../../hash/shake/shake.c"
+#ifdef MP_CRYPTO_SCA
+/* Observe the crypto lock through the host's no-op task lock. */
+static unsigned _hqc_lock_calls, _hqc_unlock_calls;
+#undef mp_task_lock
+#undef mp_task_unlock
+#define mp_task_lock(ceiling) ((void)(ceiling), ++_hqc_lock_calls, (mp_task_lock_t)0)
+#define mp_task_unlock(key) ((void)(key), (void)++_hqc_unlock_calls)
+#endif
 #include "../../../lock/lock.c"
 #define MP_HOST_TEST
 #include "../hqc.c"
@@ -94,8 +102,11 @@ int main(void) {
 			return(host_fail("hqc ref key"));
 		if(memcmp(refpk, pub, sizeof(pub)) != 0 || memcmp(refsk, plain, sizeof(plain)) != 0)
 			return(host_fail("hqc masked kat"));
+		_hqc_lock_calls = _hqc_unlock_calls = 0;
 		if(mp_crypto_hqc_priv_import(imported, sizeof(imported), plain, sizeof(plain)) != TRUE)
 			return(host_fail("hqc import"));
+		if(_hqc_lock_calls != 1 || _hqc_unlock_calls != 1)
+			return(host_fail("hqc import lock"));
 		if(mp_crypto_hqc_encaps(pub, MP_CRYPTO_HQC_PUB, coins, sizeof(coins), ss, MP_CRYPTO_HQC_SS, ct, MP_CRYPTO_HQC_CT) != MP_CRYPTO_HQC_CT)
 			return(host_fail("hqc encaps"));
 #if MP_CRYPTO_SCA_ENCAPS
@@ -176,6 +187,13 @@ int main(void) {
 			return(host_fail("hqc entropy keypair"));
 		if(scratch[0] != 0x5a || upub[0] != 0x5a)
 			return(host_fail("hqc entropy wrote"));
+		memcpy(scratch, imported, sizeof(scratch));
+		_hqc_lock_calls = _hqc_unlock_calls = 0;
+		if(mp_crypto_hqc_priv_import(imported, sizeof(imported), plain, sizeof(plain)) != FALSE ||
+		   memcmp(imported, scratch, sizeof(imported)) != 0)
+			return(host_fail("hqc entropy import"));
+		if(_hqc_lock_calls != 1 || _hqc_unlock_calls != 1)
+			return(host_fail("hqc entropy import lock"));
 #if MP_CRYPTO_SCA_ENCAPS
 		memset(ct, 0x5a, sizeof(ct));
 		memset(ss, 0x5a, sizeof(ss));

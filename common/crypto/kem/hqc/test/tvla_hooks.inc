@@ -65,11 +65,11 @@ static void _sca_tvla_seed(const uint8_t seed[32]) {
 	_sca_tvla_bytes(&rng, s0, s1, seed, 32);
 	_sca_seeds(&rng, s0, s1, p0, p1, g0, g1);
 	_sca_hash_i(&rng, d0, d1, p0, p1, 64);
-	MP_CRYPTO_MASK_PROBE(_sca_load32(p0));
+	MP_CRYPTO_MASK_PROBE(mp_ct_load32(p0));
 	_sca_tvla_gap(&rng);
-	MP_CRYPTO_MASK_PROBE(_sca_load32(g0));
+	MP_CRYPTO_MASK_PROBE(mp_ct_load32(g0));
 	_sca_tvla_gap(&rng);
-	MP_CRYPTO_MASK_PROBE(_sca_load32(d0));
+	MP_CRYPTO_MASK_PROBE(mp_ct_load32(d0));
 	mp_crypto_wipe(s0, sizeof(s0));
 	mp_crypto_wipe(s1, sizeof(s1));
 	mp_crypto_wipe(p0, sizeof(p0));
@@ -128,7 +128,7 @@ static void _sca_tvla_mul(const uint64_t *u, const uint64_t *v, const uint64_t *
 	_sca_mul_pair(&rng, _v0, _v1, u, _sca_s0, _sca_s1);
 	for(i = 0; i < _N1N2W; i++)
 		_v0[i] ^= v[i];
-	_sca_gap(0, 0);
+	mp_crypto_mask_gap(0, 0);
 	for(i = 0; i < _N1N2W; i++)
 		_v1[i] ^= v[i];
 	_sca_tvla_gap(&rng);
@@ -242,23 +242,23 @@ static void _sca_tvla_reenc(const uint8_t *ek, const uint8_t *m, const uint8_t *
 	_sca_sample(&rng, _sca_rnd[0] + n2, _sca_rnd[1] + n2, _v0, _v1, w);
 	for(i = 0; i < _NW; i++)
 		_v2[i] ^= _v0[i];
-	_sca_gap(0, 0);
+	mp_crypto_mask_gap(0, 0);
 	for(i = 0; i < _NW; i++)
 		_v3[i] ^= _v1[i];
 	_sca_sample(&rng, _sca_rnd[0] + n2 + ne, _sca_rnd[1] + n2 + ne, _v0, _v1, w);
 	for(i = 0; i < _NW; i++)
 		_sca_s0[i] ^= _v0[i];
-	_sca_gap(0, 0);
+	mp_crypto_mask_gap(0, 0);
 	for(i = 0; i < _NW; i++)
 		_sca_s1[i] ^= _v1[i];
 	_sca_s0[_NW - 1] &= (uint64_t)_RED;
-	_sca_gap(0, 0);
+	mp_crypto_mask_gap(0, 0);
 	_sca_s1[_NW - 1] &= (uint64_t)_RED;
 	_sca_trunc_pair(_v2, _v3);
 	_sca_codeword(_ext, m0);
 	for(i = 0; i < _N1N2W; i++)
 		_v2[i] ^= _ext[i];
-	_sca_gap(0, 0);
+	mp_crypto_mask_gap(0, 0);
 	_sca_codeword(_ext, m1);
 	for(i = 0; i < _N1N2W; i++)
 		_v3[i] ^= _ext[i];
@@ -303,7 +303,7 @@ static void _sca_tvla_fo(const uint8_t *ct, const uint8_t *delta, const uint8_t 
 	_sca_absorb_vec(&rng, diff, _sca_s0, _sca_s1, ct, _VEC_N);
 	_sca_absorb_vec(&rng, diff, _v2, _v3, ct + _VEC_N, _VEC_N1N2);
 	MP_CRYPTO_MASK_PROBE(diff[0]);
-	_sca_reject_mask(&rng, sel, diff);
+	mp_crypto_mask_nz_mask(&rng, sel, diff);
 	_sca_tvla_gap(&rng);
 	MP_CRYPTO_MASK_PROBE(sel[0]);
 	_sca_tvla_bytes(&rng, s0, s1, sigma, _K);
@@ -311,7 +311,7 @@ static void _sca_tvla_fo(const uint8_t *ct, const uint8_t *delta, const uint8_t 
 	_sca_hash_j(&rng, b0, b1, H, s0, s1, ct, ct + _VEC_N, salt);
 	_sca_select32(&rng, o0, o1, b0, b1, k0, k1, sel);
 	_sca_tvla_gap(&rng);
-	MP_CRYPTO_MASK_PROBE(_sca_load32(o0));
+	MP_CRYPTO_MASK_PROBE(mp_ct_load32(o0));
 	mp_crypto_wipe(s0, sizeof(s0));
 	mp_crypto_wipe(s1, sizeof(s1));
 	mp_crypto_wipe(k0, sizeof(k0));
@@ -333,9 +333,9 @@ static void _sca_tvla_g(const uint8_t *H, const uint8_t *m, const uint8_t *salt)
 		return;
 	_sca_tvla_bytes(&rng, m0, m1, m, _K);
 	_sca_hash_g(&rng, k0, k1, th0, th1, H, m0, m1, salt);
-	MP_CRYPTO_MASK_PROBE(_sca_load32(k0));
+	MP_CRYPTO_MASK_PROBE(mp_ct_load32(k0));
 	_sca_tvla_gap(&rng);
-	MP_CRYPTO_MASK_PROBE(_sca_load32(th0));
+	MP_CRYPTO_MASK_PROBE(mp_ct_load32(th0));
 	mp_crypto_wipe(m0, sizeof(m0));
 	mp_crypto_wipe(m1, sizeof(m1));
 	mp_crypto_wipe(k0, sizeof(k0));

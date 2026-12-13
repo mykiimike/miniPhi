@@ -616,14 +616,8 @@ static void _st32(uint8_t *p, uint32_t w) {
 	p[3] = (uint8_t)(w >> 24);
 }
 
-/** Fresh random in a register, and a compiler barrier, between two shares. */
-static void _sca_scrub(mp_crypto_mask_rng_t *rng) {
-	uint32_t z = mp_ct_barrier(mp_crypto_mask_word(rng));
-
-	__asm__ volatile("" : "+r"(z) : : "memory");
-}
-
-/** Boolean refresh. n is a multiple of 4 and at most _SS. Share 0, then share 1. */
+/** Boolean refresh. n is a multiple of 4 and at most _SS. Share 0, then share 1.
+ * Each share-0 word is probed before share 1, with a scrub between the halves. */
 static void _sca_refresh_bool(mp_crypto_mask_rng_t *rng, uint8_t *a, uint8_t *b, unsigned n) {
 	uint32_t rs[_SS / 4];
 	unsigned i, t;
@@ -637,7 +631,7 @@ static void _sca_refresh_bool(mp_crypto_mask_rng_t *rng, uint8_t *a, uint8_t *b,
 		_st32(a + i, w);
 		MP_CRYPTO_MASK_PROBE(w);
 	}
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0, t = 0; i < n; i += 4, t++) {
 		uint32_t w = _ld32(b + i);
 
@@ -659,7 +653,7 @@ static void _sca_refresh_arith(mp_crypto_mask_rng_t *rng) {
 		_se[i] = (uint16_t)x;
 		MP_CRYPTO_MASK_PROBE(x);
 	}
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < _NBAR * _N; i++) {
 		uint32_t y = _se1[i];
 
@@ -693,7 +687,7 @@ static void _sca_split(mp_crypto_mask_rng_t *rng, const uint8_t *src, uint8_t *d
 			_st32(dst + i, s ^ r);
 			MP_CRYPTO_MASK_PROBE(s ^ r);
 		}
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		for(i = 0, t = 0; i < _SS; i += 4, t++)
 			_st32(s1 + i, rs[t]);
 		mp_crypto_wipe(rs, sizeof(rs));
@@ -706,7 +700,7 @@ static void _sca_split(mp_crypto_mask_rng_t *rng, const uint8_t *src, uint8_t *d
 		_p16(dst + _SOFF + 2 * i, (uint16_t)r);
 		MP_CRYPTO_MASK_PROBE(r);
 	}
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < _NBAR * _N; i++)
 		_p16(S1 + 2 * i, _sr[i]);
 	mp_crypto_wipe(_sr, sizeof(_sr));
@@ -737,11 +731,11 @@ static void _sca_coeff(mp_crypto_mask_rng_t *rng, uint32_t v0, uint32_t v1, uint
 
 	prnd[0] = v0 >> 1;
 	sign[0] = v0 & 1u;
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	prnd[1] = v1 >> 1;
 	sign[1] = v1 & 1u;
 	sample[0] = 0;
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	sample[1] = 0;
 	for(j = 0; j < _CDF_LEN; j++) {
 		cdf[0] = _cdf[j];
@@ -749,7 +743,7 @@ static void _sca_coeff(mp_crypto_mask_rng_t *rng, uint32_t v0, uint32_t v1, uint
 		mp_crypto_mask_refresh(rng, cdf);
 		mp_crypto_mask_sub(rng, d, cdf, prnd);
 		bit[0] = d[0] >> 31;
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		bit[1] = d[1] >> 31;
 		mp_crypto_mask_add(rng, sample, sample, bit);
 	}
@@ -757,13 +751,13 @@ static void _sca_coeff(mp_crypto_mask_rng_t *rng, uint32_t v0, uint32_t v1, uint
 	zero[1] = 0;
 	mp_crypto_mask_sub(rng, neg, zero, sign);
 	sample[0] ^= neg[0];
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	sample[1] ^= neg[1];
 	mp_crypto_mask_add(rng, sample, sample, sign);
 	mp_crypto_mask_b2a(rng, sample, _LOGQ);
 	*o0 = (uint16_t)sample[0];
 	MP_CRYPTO_MASK_PROBE(sample[0]);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	*o1 = (uint16_t)sample[1];
 	mp_crypto_wipe(prnd, sizeof(prnd));
 	mp_crypto_wipe(sign, sizeof(sign));
@@ -781,7 +775,7 @@ static void _sca_fill_at(mp_crypto_mask_rng_t *rng, uint16_t *o0, uint16_t *o1) 
 	uint32_t w0 = mp_ct_barrier(*o0);
 	uint32_t w1;
 
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	w1 = mp_ct_barrier(*o1);
 	_sca_coeff(rng, w0, w1, o0, o1);
 }
@@ -813,7 +807,7 @@ static void _sca_fill(mp_crypto_mask_rng_t *rng, mp_crypto_mask_keccak_t *kc, ui
 #if MP_CRYPTO_SCA_SHUFFLE
 		mp_crypto_mask_keccak_squeeze(kc, rng, (uint8_t *)(o0 + off), (uint8_t *)(o1 + off), (size_t)c * 2u);
 		_le(o0 + off, c);
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		_le(o1 + off, c);
 		mp_crypto_mask_shuffle(rng, _arow, c);
 		for(t = 0; t < c; t++)
@@ -825,7 +819,7 @@ static void _sca_fill(mp_crypto_mask_rng_t *rng, mp_crypto_mask_keccak_t *kc, ui
 			uint32_t w1;
 
 			w0 = mp_ct_barrier(w0);
-			_sca_scrub(rng);
+			mp_crypto_mask_scrub(rng);
 			w1 = (uint32_t)b1[2 * i] | ((uint32_t)b1[2 * i + 1] << 8);
 			w1 = mp_ct_barrier(w1);
 			_sca_coeff(rng, w0, w1, o0 + off + i, o1 + off + i);
@@ -852,14 +846,14 @@ static void _sca_decode_coeff(mp_crypto_mask_rng_t *rng, unsigned i, unsigned sh
 	uint32_t x[2], rc[2];
 
 	x[0] = _m[i];
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	x[1] = _m1[i];
 	mp_crypto_mask_a2b(rng, x, _LOGQ);
 	rc[0] = 1u << (shift - 1);
 	rc[1] = 0;
 	mp_crypto_mask_add(rng, x, x, rc);
 	b0[i] = (uint16_t)((x[0] >> shift) & maskb);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	b1[i] = (uint16_t)((x[1] >> shift) & maskb);
 	mp_crypto_wipe(x, sizeof(x));
 	mp_crypto_wipe(rc, sizeof(rc));
@@ -896,7 +890,7 @@ static void _sca_decode(mp_crypto_mask_rng_t *rng, uint8_t *mu0, uint8_t *mu1) {
 			mu0[i * _B + j] = (uint8_t)(row >> (8 * j));
 		MP_CRYPTO_MASK_PROBE(row);
 	}
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < 8; i++) {
 		uint32_t row = 0;
 
@@ -916,7 +910,7 @@ static void _sca_load_s(mp_crypto_mask_rng_t *rng, const uint8_t *sk) {
 
 	for(i = 0; i < _NBAR * _N; i++)
 		_se[i] = _u16(p0 + 2 * i);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < _NBAR * _N; i++)
 		_se1[i] = _u16(p1 + 2 * i);
 }
@@ -955,7 +949,7 @@ static void _sca_open_shuf(mp_crypto_mask_rng_t *rng, uint8_t *mu0, uint8_t *mu1
 			MP_CRYPTO_MASK_PROBE(_m[i * _NBAR + j]);
 		}
 		mp_crypto_wipe(sum0, sizeof(sum0));
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		for(j = 0; j < _NBAR; j++) {
 			uint16_t w = 0;
 
@@ -1000,7 +994,7 @@ static void _sca_open(mp_crypto_mask_rng_t *rng, uint8_t *mu0, uint8_t *mu1, con
 			MP_CRYPTO_MASK_PROBE(_m[i * _NBAR + j]);
 		}
 		mp_crypto_wipe(sum0, sizeof(sum0));
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		for(j = 0; j < _NBAR; j++) {
 			uint16_t w = 0;
 
@@ -1075,7 +1069,7 @@ static void _mul_sa_shuf(mp_crypto_mask_rng_t *rng, const uint8_t *seedA) {
 				ep[q] = _macb(ep[q], sp, _arow[q]);
 			}
 		}
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		for(k = 0; k < _NBAR; k++) {
 			uint16_t sp = _se1[k * _N + row];
 			uint16_t *ep = _se1 + _NBAR * _N + k * _N;
@@ -1107,7 +1101,7 @@ static void _mul_sb_shuf(mp_crypto_mask_rng_t *rng, const uint8_t *pkb) {
 				_m[k * _NBAR + i] = _macb(_m[k * _NBAR + i], sp, brow[i]);
 			}
 		}
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		for(k = 0; k < _NBAR; k++) {
 			uint16_t sp = _se1[k * _N + j];
 
@@ -1120,7 +1114,7 @@ static void _mul_sb_shuf(mp_crypto_mask_rng_t *rng, const uint8_t *pkb) {
 	}
 	for(i = 0; i < 64; i++)
 		_m[i] = (uint16_t)(_m[i] & _QMASK);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < 64; i++)
 		_m1[i] = (uint16_t)(_m1[i] & _QMASK);
 }
@@ -1150,7 +1144,7 @@ static void _mul_sa_sca(mp_crypto_mask_rng_t *rng, const uint8_t *seedA) {
 			}
 			mp_crypto_wipe(sp, sizeof(sp));
 		}
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		for(k = 0; k < _NBAR; k++) {
 			uint16_t sp[4];
 
@@ -1186,7 +1180,7 @@ static void _mul_sb_sca(mp_crypto_mask_rng_t *rng, const uint8_t *pkb) {
 			for(i = 0; i < _NBAR; i++)
 				_m[k * _NBAR + i] = _mac(_m[k * _NBAR + i], sp, brow[i]);
 		}
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		for(k = 0; k < _NBAR; k++) {
 			uint16_t sp = _se1[k * _N + j];
 
@@ -1197,7 +1191,7 @@ static void _mul_sb_sca(mp_crypto_mask_rng_t *rng, const uint8_t *pkb) {
 	}
 	for(i = 0; i < 64; i++)
 		_m[i] = (uint16_t)(_m[i] & _QMASK);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < 64; i++)
 		_m1[i] = (uint16_t)(_m1[i] & _QMASK);
 }
@@ -1213,7 +1207,7 @@ static void _sca_add_mu(mp_crypto_mask_rng_t *rng, const uint8_t *mu0, const uin
 		for(j = 0; j < _B; j++)
 			w0[i] |= (uint32_t)mu0[i * _B + j] << (8 * j);
 	}
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < 8; i++) {
 		w1[i] = 0;
 		for(j = 0; j < _B; j++)
@@ -1231,11 +1225,11 @@ static void _sca_add_mu(mp_crypto_mask_rng_t *rng, const uint8_t *mu0, const uin
 			uint32_t e[2];
 
 			e[0] = ((w0[pi] >> (_B * pj)) & mask) << (_LOGQ - _B);
-			_sca_scrub(rng);
+			mp_crypto_mask_scrub(rng);
 			e[1] = ((w1[pi] >> (_B * pj)) & mask) << (_LOGQ - _B);
 			mp_crypto_mask_b2a(rng, e, _LOGQ);
 			e0[perm[t]] = (uint16_t)e[0];
-			_sca_scrub(rng);
+			mp_crypto_mask_scrub(rng);
 			e1[perm[t]] = (uint16_t)e[1];
 			mp_crypto_wipe(e, sizeof(e));
 		}
@@ -1249,11 +1243,11 @@ static void _sca_add_mu(mp_crypto_mask_rng_t *rng, const uint8_t *mu0, const uin
 			uint32_t e[2];
 
 			e[0] = ((w0[i] >> (_B * j)) & mask) << (_LOGQ - _B);
-			_sca_scrub(rng);
+			mp_crypto_mask_scrub(rng);
 			e[1] = ((w1[i] >> (_B * j)) & mask) << (_LOGQ - _B);
 			mp_crypto_mask_b2a(rng, e, _LOGQ);
 			e0[p] = (uint16_t)e[0];
-			_sca_scrub(rng);
+			mp_crypto_mask_scrub(rng);
 			e1[p] = (uint16_t)e[1];
 			p++;
 			mp_crypto_wipe(e, sizeof(e));
@@ -1263,7 +1257,7 @@ static void _sca_add_mu(mp_crypto_mask_rng_t *rng, const uint8_t *mu0, const uin
 #endif
 	for(p = 0; p < 64; p++)
 		_m[p] = _qadd(_m[p], e0[p]);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(p = 0; p < 64; p++)
 		_m1[p] = _qadd(_m1[p], e1[p]);
 	mp_crypto_wipe(w0, sizeof(w0));
@@ -1276,12 +1270,12 @@ static void _sca_cmp_one(mp_crypto_mask_rng_t *rng, const uint16_t *a0, const ui
 	uint32_t x[2], t[2];
 
 	x[0] = _qsub(*a0, got);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	x[1] = *a1 & _QMASK;
 	mp_crypto_mask_a2b(rng, x, _LOGQ);
 	mp_crypto_mask_and(rng, t, acc, x);
 	acc[0] = mp_ct_barrier(acc[0] ^ x[0] ^ t[0]);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	acc[1] = mp_ct_barrier(acc[1] ^ x[1] ^ t[1]);
 	mp_crypto_wipe(x, sizeof(x));
 	mp_crypto_wipe(t, sizeof(t));
@@ -1348,7 +1342,7 @@ static void _sca_ss(mp_crypto_mask_rng_t *rng, uint8_t *ss, const uint8_t *ct, c
 	unsigned i;
 
 	memcpy(a, k0, _SS);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	memcpy(b, k1, _SS);
 	_sca_refresh_bool(rng, a, b, _SS);
 	MP_CRYPTO_MASK_PROBE(_ld32(a));
@@ -1375,16 +1369,16 @@ static void _sca_fail_mask(mp_crypto_mask_rng_t *rng, const uint32_t acc[2], uin
 	unsigned sh;
 
 	y[0] = ~acc[0];
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	y[1] = acc[1];
 	for(sh = 16; sh; sh >>= 1) {
 		t[0] = y[0] >> sh;
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		t[1] = y[1] >> sh;
 		mp_crypto_mask_and(rng, y, y, t);
 	}
 	bit[0] = (y[0] & 1u) ^ 1u;
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	bit[1] = y[1] & 1u;
 	zero[0] = 0;
 	zero[1] = 0;
@@ -1405,7 +1399,7 @@ static void _sca_select(mp_crypto_mask_rng_t *rng, uint8_t *k0, uint8_t *k1, con
 		a0[i] = _ld32(k0 + 4u * i);
 		d0[i] = a0[i] ^ _ld32(s0 + 4u * i);
 	}
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < n; i++) {
 		a1[i] = _ld32(k1 + 4u * i);
 		d1[i] = a1[i] ^ _ld32(s1 + 4u * i);
@@ -1414,19 +1408,19 @@ static void _sca_select(mp_crypto_mask_rng_t *rng, uint8_t *k0, uint8_t *k1, con
 		uint32_t d[2], t[2], t1;
 
 		d[0] = d0[i];
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		d[1] = d1[i];
 		mp_crypto_mask_and(rng, t, m, d);
 		a0[i] = mp_ct_barrier(a0[i] ^ t[0]);
 		t1 = t[1];
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		a1[i] = mp_ct_barrier(a1[i] ^ t1);
 		mp_crypto_wipe(d, sizeof(d));
 		mp_crypto_wipe(t, sizeof(t));
 	}
 	for(i = 0; i < n; i++)
 		_st32(k0 + 4u * i, a0[i]);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < n; i++)
 		_st32(k1 + 4u * i, a1[i]);
 	mp_crypto_wipe(a0, sizeof(a0));
@@ -1441,7 +1435,7 @@ static void _sca_take_s(mp_crypto_mask_rng_t *rng, const uint8_t *sk, uint8_t *s
 
 	for(i = 0; i < _SS; i++)
 		s0[i] = sk[i];
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0; i < _SS; i++)
 		s1[i] = sk[MP_CRYPTO_FRODO_PRIV_STD + i];
 	_sca_refresh_bool(rng, s0, s1, _SS);
@@ -1466,7 +1460,7 @@ static void _sca_commit(mp_crypto_mask_rng_t *rng, uint8_t *dst, const uint8_t *
 		x = mp_ct_barrier((x + _sr[i]) & _QMASK);
 		_p16(dst + _SOFF + 2u * i, (uint16_t)x);
 	}
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	memcpy(dst + MP_CRYPTO_FRODO_PRIV_STD, s1, _SS);
 	for(i = 0; i < _NBAR * _N; i++) {
 		uint32_t y = _u16(src + MP_CRYPTO_FRODO_PRIV_STD + _SS + 2u * i);
@@ -1489,7 +1483,7 @@ static void _sca_xor_split(mp_crypto_mask_rng_t *rng, const uint8_t *src, uint8_
 		_st32(a + i, s ^ r);
 		MP_CRYPTO_MASK_PROBE(s ^ r);
 	}
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(i = 0, t = 0; i < n; i += 4, t++)
 		_st32(b + i, rs[t]);
 	mp_crypto_wipe(rs, sizeof(rs));
@@ -1516,7 +1510,7 @@ static void _sca_open8(mp_crypto_mask_rng_t *rng, uint16_t *out, const uint16_t 
 
 	for(k = 0; k < 8; k++)
 		out[k] = a0[k];
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	for(k = 0; k < 8; k++)
 		b[k] = a1[k];
 	for(k = 0; k < 8; k++)
@@ -1558,7 +1552,7 @@ static void _mul_as_shuf(mp_crypto_mask_rng_t *rng, uint8_t *pkb, const uint8_t 
 			}
 			row0[k] = sum;
 		}
-		_sca_scrub(rng);
+		mp_crypto_mask_scrub(rng);
 		for(k = 0; k < _NBAR; k++) {
 			uint16_t sum = _se1[_NBAR * _N + row * _NBAR + k];
 
@@ -1598,7 +1592,7 @@ static void _mul_as_sca(mp_crypto_mask_rng_t *rng, uint8_t *pkb, const uint8_t *
 					sum = _mac(sum, _arow[r * _N + j], _se[k * _N + j]);
 				row0[k] = sum;
 			}
-			_sca_scrub(rng);
+			mp_crypto_mask_scrub(rng);
 			for(k = 0; k < _NBAR; k++) {
 				uint16_t sum = _se1[_NBAR * _N + (i + r) * _NBAR + k];
 
@@ -1675,7 +1669,7 @@ static mp_ret_t _frodo_keypair_sca(const void *seed, unsigned int seedlen, void 
 		_p16(sk + _SOFF + 2u * i, (uint16_t)(_se[i] & _QMASK));
 		MP_CRYPTO_MASK_PROBE(_se[i]);
 	}
-	_sca_scrub(&rng);
+	mp_crypto_mask_scrub(&rng);
 	for(i = 0; i < _NBAR * _N; i++)
 		_p16(sk + MP_CRYPTO_FRODO_PRIV_STD + _SS + 2u * i, (uint16_t)(_se1[i] & _QMASK));
 	_xof(sk + _PKHOFF, _SS, pk, MP_CRYPTO_FRODO_PUB);
@@ -1728,7 +1722,7 @@ static unsigned int _frodo_encaps_shares(mp_crypto_mask_rng_t *rng, const uint8_
 #endif
 	_sca_shake(rng, g0, g1, _SEEDSE + _SS, pkh, mu0, mu1, salt);
 	memcpy(k0, g0 + _SEEDSE, _SS);
-	_sca_scrub(rng);
+	mp_crypto_mask_scrub(rng);
 	memcpy(k1, g1 + _SEEDSE, _SS);
 	_sca_noise(rng, g0, g1, _SEEDSE, _DOM_ENC);
 	_mul_sa_sca(rng, pk);
@@ -1970,7 +1964,7 @@ static mp_bool_t _frodo_decaps_sca(void *priv, void *priv_out, const void *ctin,
 #endif
 	);
 	memcpy(k0, g0 + _SEEDSE, _SS);
-	_sca_scrub(&rng);
+	mp_crypto_mask_scrub(&rng);
 	memcpy(k1, g1 + _SEEDSE, _SS);
 	_sca_noise(&rng, g0, g1, _SEEDSE, _DOM_ENC);
 	_mul_sa_sca(&rng, pk);
