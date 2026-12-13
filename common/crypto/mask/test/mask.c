@@ -189,6 +189,109 @@ int main(void) {
 			seen |= (uint64_t)1 << perm[j];
 		}
 	}
+	{
+		static const uint32_t edge[] = { 0u, 1u, 0x80000000u, 0xFFFFFFFFu, 0x01020304u };
+		uint8_t plain[40], s0[40], s1[40];
+		unsigned int nlen;
+
+		for(i = 0; i < 400; i++) {
+			uint32_t pub, lo[2], hi[2], r[2], nmod, mu, got, expect;
+			uint64_t prod;
+
+			va = i < sizeof(edge) / sizeof(edge[0]) ? edge[i] : mp_crypto_mask_word(&rng);
+			vb = i + 1 < sizeof(edge) / sizeof(edge[0]) ? edge[i + 1] : mp_crypto_mask_word(&rng);
+			_split(&rng, a, va);
+			_split(&rng, b, vb);
+			mp_crypto_mask_or(&rng, z, a, b);
+			if((z[0] ^ z[1]) != (va | vb))
+				return(fail("or"));
+			mp_crypto_mask_or(&rng, a, a, b);
+			if((a[0] ^ a[1]) != (va | vb))
+				return(fail("or alias"));
+			_split(&rng, a, va);
+			_split(&rng, b, vb);
+			_split(&rng, z, 0u);
+			mp_crypto_mask_select(&rng, a, z, a, b);
+			if((a[0] ^ a[1]) != vb)
+				return(fail("select 0"));
+			_split(&rng, a, va);
+			_split(&rng, b, vb);
+			_split(&rng, z, 0xFFFFFFFFu);
+			mp_crypto_mask_select(&rng, b, z, a, b);
+			if((b[0] ^ b[1]) != va)
+				return(fail("select ~0 alias"));
+			{
+				uint32_t bitv = (i & 1u) ? (va | 1u) : (va & ~1u);
+
+				_split(&rng, a, bitv);
+				mp_crypto_mask_bit_mask(&rng, z, a);
+				if((z[0] ^ z[1]) != ((bitv & 1u) ? 0xFFFFFFFFu : 0u))
+					return(fail("bit_mask"));
+				mp_crypto_mask_msb(&rng, z, a);
+				if((z[0] ^ z[1]) != ((bitv & 0x80000000u) ? 0xFFFFFFFFu : 0u))
+					return(fail("msb"));
+			}
+			_split(&rng, a, va);
+			_split(&rng, b, i & 2u ? va : vb);
+			mp_crypto_mask_eq_mask(&rng, z, a, b);
+			if((z[0] ^ z[1]) != ((va == (i & 2u ? va : vb)) ? 0xFFFFFFFFu : 0u))
+				return(fail("eq_mask"));
+			_split(&rng, a, i & 4u ? 0u : va);
+			mp_crypto_mask_nz_mask(&rng, z, a);
+			if((z[0] ^ z[1]) != ((i & 4u) || va == 0 ? 0u : 0xFFFFFFFFu))
+				return(fail("nz_mask"));
+			mp_crypto_mask_gap(0, 0);
+			mp_crypto_mask_scrub(&rng);
+			if((a[0] ^ a[1]) != (i & 4u ? 0u : va))
+				return(fail("gap scrub clobber"));
+
+			pub = i < sizeof(edge) / sizeof(edge[0]) ? edge[i] : (mp_crypto_mask_word(&rng) | 1u);
+			_split(&rng, a, va);
+			mp_crypto_mask_mul_pub(&rng, lo, hi, a, pub);
+			prod = (uint64_t)va * pub;
+			if((lo[0] ^ lo[1]) != (uint32_t)prod || (hi[0] ^ hi[1]) != (uint32_t)(prod >> 32))
+				return(fail("mul_pub"));
+			_split(&rng, a, va);
+			mp_crypto_mask_mul_pub(&rng, a, 0, a, pub);
+			if((a[0] ^ a[1]) != (uint32_t)prod)
+				return(fail("mul_pub lo alias"));
+			_split(&rng, a, va);
+			mp_crypto_mask_mulhi(&rng, r, a, pub);
+			if((r[0] ^ r[1]) != (uint32_t)(prod >> 32))
+				return(fail("mulhi"));
+			nmod = i & 1u ? 17669u : (i & 2u ? 3329u : 3u);
+			mu = (uint32_t)((0x100000000ull) / nmod);
+			_split(&rng, a, va);
+			mp_crypto_mask_barrett(&rng, a, a, nmod, mu);
+			got = a[0] ^ a[1];
+			{
+				uint32_t q = (uint32_t)(((uint64_t)va * mu) >> 32);
+				uint32_t rem = va - (uint32_t)((uint64_t)q * nmod);
+
+				if((int32_t)(rem - nmod) >= 0)
+					rem -= nmod;
+				expect = rem;
+			}
+			if(got != expect || got != va % nmod)
+				return(fail("barrett"));
+		}
+		for(nlen = 0; nlen <= sizeof(plain); nlen++) {
+			for(j = 0; j < nlen; j++)
+				plain[j] = (uint8_t)(mp_crypto_mask_word(&rng) >> (j & 31));
+			if(nlen == 1)
+				plain[0] = 0;
+			if(nlen == 3)
+				memset(plain, 0xFF, 3);
+			mp_crypto_mask_fill(&rng, s1, nlen);
+			for(j = 0; j < nlen; j++)
+				s0[j] = (uint8_t)(plain[j] ^ s1[j]);
+			mp_crypto_mask_refresh_bytes(&rng, s0, s1, nlen);
+			for(j = 0; j < nlen; j++)
+				if((uint8_t)(s0[j] ^ s1[j]) != plain[j])
+					return(fail("refresh_bytes"));
+		}
+		mp_crypto_mask_refresh_bytes(&rng, s0, s1, 0);
+	}
 	mp_crypto_mask_stop(&rng);
 
 	test_mask_entropy_fail = 1;

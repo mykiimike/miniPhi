@@ -312,6 +312,138 @@ static void op_shuffle(int fixed, void *ctx) {
 	mp_crypto_wipe(perm, sizeof(perm));
 }
 
+static void op_or(int fixed, void *ctx) {
+	uint32_t a[2], b[2], z[2];
+	uint32_t va = secret32(fixed);
+	uint32_t vb = fixed ? 0xFFFFFFFFu : rnd32();
+
+	(void)ctx;
+	split_bool(a, va);
+	split_bool(b, vb);
+	mp_crypto_mask_or(&gen, z, a, b);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(b, sizeof(b));
+	mp_crypto_wipe(z, sizeof(z));
+}
+
+/* mask is a secret bit. Fixed class selects a = 0. */
+static void op_select(int fixed, void *ctx) {
+	uint32_t a[2], b[2], m[2], z[2];
+	uint32_t bit = fixed ? 1u : (rnd32() & 1u);
+
+	(void)ctx;
+	split_bool(a, secret32(fixed));
+	split_bool(b, rnd32());
+	split_bool(m, bit ? 0xFFFFFFFFu : 0u);
+	mp_crypto_mask_select(&gen, z, m, a, b);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(b, sizeof(b));
+	mp_crypto_wipe(m, sizeof(m));
+	mp_crypto_wipe(z, sizeof(z));
+}
+
+static void op_bit_mask(int fixed, void *ctx) {
+	uint32_t a[2], m[2];
+	uint32_t v = secret32(fixed);
+
+	(void)ctx;
+	split_bool(a, fixed ? 1u : v);
+	mp_crypto_mask_bit_mask(&gen, m, a);
+	mp_crypto_mask_tvla_probe(m[0]);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(m, sizeof(m));
+}
+
+static void op_msb(int fixed, void *ctx) {
+	uint32_t a[2], m[2];
+
+	(void)ctx;
+	split_bool(a, secret32(fixed));
+	mp_crypto_mask_msb(&gen, m, a);
+	mp_crypto_mask_tvla_probe(m[0]);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(m, sizeof(m));
+}
+
+/* Fixed class is x == y == 0. */
+static void op_eq_mask(int fixed, void *ctx) {
+	uint32_t a[2], b[2], m[2];
+	uint32_t va = secret32(fixed);
+	uint32_t vb = fixed ? 0u : rnd32();
+
+	(void)ctx;
+	split_bool(a, va);
+	split_bool(b, vb);
+	mp_crypto_mask_eq_mask(&gen, m, a, b);
+	mp_crypto_mask_tvla_probe(m[0]);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(b, sizeof(b));
+	mp_crypto_wipe(m, sizeof(m));
+}
+
+static void op_nz_mask(int fixed, void *ctx) {
+	uint32_t a[2], m[2];
+
+	(void)ctx;
+	split_bool(a, secret32(fixed));
+	mp_crypto_mask_nz_mask(&gen, m, a);
+	mp_crypto_mask_tvla_probe(m[0]);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(m, sizeof(m));
+}
+
+static void op_refresh_bytes(int fixed, void *ctx) {
+	uint8_t a[16], b[16], v[16];
+	unsigned int i;
+
+	(void)ctx;
+	for(i = 0; i < sizeof(v); i++)
+		v[i] = fixed ? 0u : (uint8_t)rnd32();
+	for(i = 0; i < sizeof(v); i++) {
+		b[i] = (uint8_t)mp_crypto_mask_word(&gen);
+		a[i] = (uint8_t)(v[i] ^ b[i]);
+	}
+	mp_crypto_mask_refresh_bytes(&gen, a, b, sizeof(v));
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(b, sizeof(b));
+	mp_crypto_wipe(v, sizeof(v));
+}
+
+/* Public multiplier 0x5. The secret is the multiplicand. */
+static void op_mul_pub(int fixed, void *ctx) {
+	uint32_t a[2], lo[2], hi[2];
+
+	(void)ctx;
+	split_bool(a, secret32(fixed));
+	mp_crypto_mask_mul_pub(&gen, lo, hi, a, 0x5u);
+	mp_crypto_mask_tvla_probe(lo[0]);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(lo, sizeof(lo));
+	mp_crypto_wipe(hi, sizeof(hi));
+}
+
+static void op_mulhi(int fixed, void *ctx) {
+	uint32_t a[2], hi[2];
+
+	(void)ctx;
+	split_bool(a, secret32(fixed));
+	mp_crypto_mask_mulhi(&gen, hi, a, 0x5u);
+	mp_crypto_mask_tvla_probe(hi[0]);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(hi, sizeof(hi));
+}
+
+/* n = 17669, mu = floor(2^32 / n), the HQC-1 pair. */
+static void op_barrett(int fixed, void *ctx) {
+	uint32_t a[2];
+
+	(void)ctx;
+	split_bool(a, secret32(fixed));
+	mp_crypto_mask_barrett(&gen, a, a, 17669u, 243079u);
+	mp_crypto_mask_tvla_probe(a[0]);
+	mp_crypto_wipe(a, sizeof(a));
+}
+
 /* x0 ^ x1 is the secret. The harness has to flag it. */
 static void op_unmasked(int fixed, void *ctx) {
 	uint32_t x[2], v = secret32(fixed);
@@ -375,6 +507,16 @@ int main(void) {
 	rc |= run("b2a_wide-512-max", op_b2a_wide, (void *)&wide512_1, 0);
 	rc |= run("zero_mask", op_zero_mask, NULL, 0);
 	rc |= run("shuffle", op_shuffle, NULL, 0);
+	rc |= run("or", op_or, NULL, 0);
+	rc |= run("select", op_select, NULL, 0);
+	rc |= run("bit_mask", op_bit_mask, NULL, 0);
+	rc |= run("msb", op_msb, NULL, 0);
+	rc |= run("eq_mask", op_eq_mask, NULL, 0);
+	rc |= run("nz_mask", op_nz_mask, NULL, 0);
+	rc |= run("refresh_bytes", op_refresh_bytes, NULL, 0);
+	rc |= run("mul_pub", op_mul_pub, NULL, 0);
+	rc |= run("mulhi", op_mulhi, NULL, 0);
+	rc |= run("barrett", op_barrett, NULL, 0);
 	mp_crypto_mask_stop(&gen);
 	return(rc ? 1 : 0);
 }

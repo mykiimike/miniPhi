@@ -25,6 +25,7 @@
 
 	#include <stddef.h>
 	#include <stdint.h>
+	#include <crypto/ct.h>
 
 	/**
 	 * @defgroup mpCommonCryptoMask First-order masking
@@ -73,6 +74,30 @@
 	void mp_crypto_mask_fill(mp_crypto_mask_rng_t *rng, void *out, size_t len);
 	/** Wipes the generator. */
 	void mp_crypto_mask_stop(mp_crypto_mask_rng_t *rng);
+
+	/**
+	 * Clear four registers, then wipe p when n is not 0, between two shares.
+	 * HQC cleared one register after the wipe. The extra clears sit in front
+	 * of the same barrier, so a probed word does not move.
+	 */
+	static inline void mp_crypto_mask_gap(void *p, size_t n) {
+		uint32_t r0, r1, r2, r3;
+
+		r0 = mp_ct_barrier(0);
+		r1 = mp_ct_barrier(0);
+		r2 = mp_ct_barrier(0);
+		r3 = mp_ct_barrier(0);
+		__asm__ volatile("" : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
+		if(p && n)
+			mp_crypto_wipe(p, n);
+	}
+
+	/** Fresh mask word in a register, and a compiler barrier, between two shares. */
+	static inline void mp_crypto_mask_scrub(mp_crypto_mask_rng_t *rng) {
+		uint32_t z = mp_ct_barrier(mp_crypto_mask_word(rng));
+
+		__asm__ volatile("" : "+r"(z) : : "memory");
+	}
 
 	/* Boolean shares, 32 bits. z may alias x or y. */
 	void mp_crypto_mask_refresh(mp_crypto_mask_rng_t *rng, uint32_t x[2]);
@@ -132,6 +157,46 @@
 	 * decision uses mp_crypto_mask_zero_mask().
 	 */
 	uint32_t mp_crypto_mask_is_zero(mp_crypto_mask_rng_t *rng, const uint32_t x[2]);
+
+	/**
+	 * Boolean refresh of n bytes. Share 0 is updated over the whole span,
+	 * then share 1. Each group of 4 bytes takes one mask word, through
+	 * byte loads so the pointer need not be aligned; a shorter tail takes
+	 * a mask byte. One share of the first word is probed when n is at least 4.
+	 */
+	void mp_crypto_mask_refresh_bytes(mp_crypto_mask_rng_t *rng, uint8_t *a, uint8_t *b, size_t n);
+	/** z = x | y. z may alias x or y. */
+	void mp_crypto_mask_or(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], const uint32_t y[2]);
+	/**
+	 * dst = a when mask is all ones, dst = b when mask is 0.
+	 * dst may alias a, b or mask.
+	 */
+	void mp_crypto_mask_select(mp_crypto_mask_rng_t *rng, uint32_t dst[2], const uint32_t mask[2], const uint32_t a[2], const uint32_t b[2]);
+	/** Shares of 0 or all ones from the low bit of bit. m may alias bit. */
+	void mp_crypto_mask_bit_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t bit[2]);
+	/** Shares of 0 or all ones from bit 31 of v. */
+	void mp_crypto_mask_msb(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t v[2]);
+	/**
+	 * Shares of all ones when x equals y, else of 0. Same result as
+	 * mp_crypto_mask_zero_mask() on x ^ y, and that is how it is computed.
+	 */
+	void mp_crypto_mask_eq_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t x[2], const uint32_t y[2]);
+	/** Shares of all ones when x is not 0, else of 0. Complement of the zero mask. */
+	void mp_crypto_mask_nz_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t x[2]);
+	/**
+	 * lo/hi are the low and high halves of a * pub, pub a public 32-bit
+	 * constant. Either pointer may be NULL. Built from masked additions:
+	 * no widening multiply.
+	 */
+	void mp_crypto_mask_mul_pub(mp_crypto_mask_rng_t *rng, uint32_t lo[2], uint32_t hi[2], const uint32_t a[2], uint32_t pub);
+	/** High half of mp_crypto_mask_mul_pub(). A register gap sits between the two shares. */
+	void mp_crypto_mask_mulhi(mp_crypto_mask_rng_t *rng, uint32_t r[2], const uint32_t a[2], uint32_t pub);
+	/**
+	 * r = a mod n. mu is floor(2^32 / n). q is the high half of a * mu,
+	 * then one masked subtraction of n when a - q*n is still at least n.
+	 * n > 1, and the estimate is at most one low.
+	 */
+	void mp_crypto_mask_barrett(mp_crypto_mask_rng_t *rng, uint32_t r[2], const uint32_t a[2], uint32_t n, uint32_t mu);
 
 	/**
 	 * Keccak-f[1600] sponge on Boolean shares (keccak.c). rate is in bytes

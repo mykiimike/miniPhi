@@ -64,13 +64,6 @@ this module exists to prevent.
 	a += b; d ^= a; d = _ROTL(d, 8); \
 	c += d; b ^= c; b = _ROTL(b, 7)
 
-static uint64_t _b64(uint64_t x) {
-	uint32_t lo = mp_ct_barrier((uint32_t)x);
-	uint32_t hi = mp_ct_barrier((uint32_t)(x >> 32));
-
-	return(((uint64_t)hi << 32) | lo);
-}
-
 static void _block(mp_crypto_mask_rng_t *rng) {
 	uint32_t x[16];
 	int i;
@@ -289,8 +282,8 @@ void mp_crypto_mask_sub(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t
 void mp_crypto_mask_refresh64(mp_crypto_mask_rng_t *rng, uint64_t x[2]) {
 	uint64_t r = ((uint64_t)mp_crypto_mask_word(rng) << 32) | mp_crypto_mask_word(rng);
 
-	x[0] = _b64(x[0] ^ r);
-	x[1] = _b64(x[1] ^ r);
+	x[0] = mp_ct_barrier64(x[0] ^ r);
+	x[1] = mp_ct_barrier64(x[1] ^ r);
 }
 
 /**
@@ -303,16 +296,16 @@ void mp_crypto_mask_refresh64(mp_crypto_mask_rng_t *rng, uint64_t x[2]) {
 void mp_crypto_mask_and64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64_t x[2], const uint64_t y[2]) {
 	uint64_t r = ((uint64_t)mp_crypto_mask_word(rng) << 32) | mp_crypto_mask_word(rng);
 	uint64_t s = ((uint64_t)mp_crypto_mask_word(rng) << 32) | mp_crypto_mask_word(rng);
-	uint64_t y0 = _b64(y[0] ^ s);
-	uint64_t y1 = _b64(y[1] ^ s);
+	uint64_t y0 = mp_ct_barrier64(y[0] ^ s);
+	uint64_t y1 = mp_ct_barrier64(y[1] ^ s);
 	uint64_t x0 = x[0], x1 = x[1];
-	uint64_t c0 = _b64((x0 & y1) ^ r);
-	uint64_t c1 = _b64((x1 & y0) ^ r);
+	uint64_t c0 = mp_ct_barrier64((x0 & y1) ^ r);
+	uint64_t c1 = mp_ct_barrier64((x1 & y0) ^ r);
 
 	MP_CRYPTO_MASK_PROBE(c0);
 	MP_CRYPTO_MASK_PROBE(c0 >> 32);
-	z[0] = _b64((x0 & y0) ^ c0);
-	z[1] = _b64((x1 & y1) ^ c1);
+	z[0] = mp_ct_barrier64((x0 & y0) ^ c0);
+	z[1] = mp_ct_barrier64((x1 & y1) ^ c1);
 }
 
 /**
@@ -343,8 +336,8 @@ void mp_crypto_mask_add64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64
 			mp_crypto_mask_and64(rng, p, p, t);
 		}
 	}
-	z[0] = _b64(s0 ^ (g[0] << 1));
-	z[1] = _b64(s1 ^ (g[1] << 1));
+	z[0] = mp_ct_barrier64(s0 ^ (g[0] << 1));
+	z[1] = mp_ct_barrier64(s1 ^ (g[1] << 1));
 	mp_crypto_wipe(p, sizeof(p));
 	mp_crypto_wipe(g, sizeof(g));
 	mp_crypto_wipe(h, sizeof(h));
@@ -669,6 +662,251 @@ uint32_t mp_crypto_mask_is_zero(mp_crypto_mask_rng_t *rng, const uint32_t x[2]) 
 	mp_crypto_wipe(y, sizeof(y));
 	mp_crypto_wipe(t, sizeof(t));
 	return(sh);
+}
+
+/**
+ * @brief z = x | y
+ * @param[in,out] rng Generator
+ * @param[out] z Boolean shares, may alias x or y
+ * @param[in] x Boolean shares
+ * @param[in] y Boolean shares
+ */
+void mp_crypto_mask_or(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], const uint32_t y[2]) {
+	uint32_t u[2], t[2];
+
+	u[0] = x[0] ^ y[0];
+	u[1] = x[1] ^ y[1];
+	mp_crypto_mask_and(rng, t, x, y);
+	z[0] = u[0] ^ t[0];
+	z[1] = u[1] ^ t[1];
+	mp_crypto_wipe(u, sizeof(u));
+	mp_crypto_wipe(t, sizeof(t));
+}
+
+/**
+ * @brief dst = a when mask is all ones, b when mask is 0
+ * @param[in,out] rng Generator
+ * @param[out] dst Boolean shares, may alias a, b or mask
+ * @param[in] mask Boolean shares of 0 or all ones
+ * @param[in] a Boolean shares
+ * @param[in] b Boolean shares
+ */
+void mp_crypto_mask_select(mp_crypto_mask_rng_t *rng, uint32_t dst[2], const uint32_t mask[2], const uint32_t a[2], const uint32_t b[2]) {
+	uint32_t d[2], t[2];
+
+	d[0] = a[0] ^ b[0];
+	d[1] = a[1] ^ b[1];
+	mp_crypto_mask_and(rng, t, d, mask);
+	dst[0] = b[0] ^ t[0];
+	dst[1] = b[1] ^ t[1];
+	mp_crypto_wipe(d, sizeof(d));
+	mp_crypto_wipe(t, sizeof(t));
+}
+
+/**
+ * @brief Shares of all ones when the low bit is 1, else of 0
+ * @param[in,out] rng Generator
+ * @param[out] m Boolean shares, may alias bit
+ * @param[in] bit Boolean shares; only bit 0 is used
+ */
+void mp_crypto_mask_bit_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t bit[2]) {
+	uint32_t b[2], z[2];
+
+	b[0] = bit[0] & 1u;
+	mp_crypto_mask_gap(0, 0);
+	b[1] = bit[1] & 1u;
+	mp_crypto_mask_refresh(rng, b);
+	z[0] = 0;
+	z[1] = 0;
+	mp_crypto_mask_sub(rng, m, z, b);
+	mp_crypto_wipe(b, sizeof(b));
+	mp_crypto_wipe(z, sizeof(z));
+}
+
+/**
+ * @brief Shares of all ones when bit 31 is 1, else of 0
+ * @param[in,out] rng Generator
+ * @param[out] m Boolean shares
+ * @param[in] v Boolean shares
+ */
+void mp_crypto_mask_msb(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t v[2]) {
+	uint32_t sb[2];
+
+	sb[0] = v[0] >> 31;
+	mp_crypto_mask_gap(0, 0);
+	sb[1] = v[1] >> 31;
+	mp_crypto_mask_bit_mask(rng, m, sb);
+	mp_crypto_wipe(sb, sizeof(sb));
+}
+
+/**
+ * @brief Shares of all ones when x equals y
+ *
+ * mp_crypto_mask_zero_mask() on x ^ y. The opened mask is all ones
+ * exactly when the two words are equal.
+ *
+ * @param[in,out] rng Generator
+ * @param[out] m Boolean shares
+ * @param[in] x Boolean shares
+ * @param[in] y Boolean shares
+ */
+void mp_crypto_mask_eq_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t x[2], const uint32_t y[2]) {
+	uint32_t v[2];
+
+	v[0] = x[0] ^ y[0];
+	v[1] = x[1] ^ y[1];
+	mp_crypto_mask_zero_mask(rng, m, v);
+	mp_crypto_wipe(v, sizeof(v));
+}
+
+/**
+ * @brief Shares of all ones when x is not 0
+ * @param[in,out] rng Generator
+ * @param[out] m Boolean shares
+ * @param[in] x Boolean shares
+ */
+void mp_crypto_mask_nz_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t x[2]) {
+	uint32_t z[2];
+
+	mp_crypto_mask_zero_mask(rng, z, x);
+	m[0] = ~z[0];
+	m[1] = z[1];
+	mp_crypto_wipe(z, sizeof(z));
+}
+
+/**
+ * @brief Refresh Boolean shares of n bytes
+ *
+ * Share 0 over the whole span, then share 1. The mask words sit on the
+ * stack for the whole span: a chunked refresh would touch share 1 of the
+ * first bytes before share 0 of the last.
+ *
+ * @param[in,out] rng Generator
+ * @param[in,out] a Share 0
+ * @param[in,out] b Share 1
+ * @param[in] n Byte count
+ */
+void mp_crypto_mask_refresh_bytes(mp_crypto_mask_rng_t *rng, uint8_t *a, uint8_t *b, size_t n) {
+	size_t nw = n >> 2;
+	size_t tail = n & 3u;
+	size_t i;
+	uint32_t mask[nw + 1u];
+	uint8_t tm[3];
+
+	if(!n)
+		return;
+	for(i = 0; i < nw; i++) {
+		uint32_t m = mp_crypto_mask_word(rng);
+
+		mask[i] = m;
+		mp_ct_store32(a + 4u * i, mp_ct_barrier(mp_ct_load32(a + 4u * i) ^ m));
+	}
+	for(i = 0; i < tail; i++) {
+		uint32_t m = mp_crypto_mask_word(rng) & 0xffu;
+
+		tm[i] = (uint8_t)m;
+		a[nw * 4u + i] = (uint8_t)mp_ct_barrier((uint32_t)a[nw * 4u + i] ^ m);
+	}
+	mp_crypto_mask_gap(0, 0);
+	for(i = 0; i < nw; i++)
+		mp_ct_store32(b + 4u * i, mp_ct_barrier(mp_ct_load32(b + 4u * i) ^ mask[i]));
+	for(i = 0; i < tail; i++)
+		b[nw * 4u + i] = (uint8_t)mp_ct_barrier((uint32_t)b[nw * 4u + i] ^ tm[i]);
+	if(nw)
+		mp_crypto_mask_gap(mask, nw * sizeof(mask[0]));
+	if(tail)
+		mp_crypto_mask_gap(tm, tail);
+	if(nw)
+		MP_CRYPTO_MASK_PROBE(mp_ct_load32(a));
+}
+
+/**
+ * @brief Low and high halves of a * pub
+ *
+ * pub is public. Each set bit of pub adds a shifted copy of a, so a core
+ * whose long multiply is variable time never sees UMULL.
+ *
+ * @param[in,out] rng Generator
+ * @param[out] lo Low half, or NULL
+ * @param[out] hi High half, or NULL
+ * @param[in] a Boolean shares
+ * @param[in] pub Public multiplier
+ */
+void mp_crypto_mask_mul_pub(mp_crypto_mask_rng_t *rng, uint32_t lo[2], uint32_t hi[2], const uint32_t a[2], uint32_t pub) {
+	uint64_t acc[2];
+	uint32_t bit;
+
+	acc[0] = 0;
+	acc[1] = 0;
+	for(bit = 0; bit < 32u; bit++) {
+		if((pub >> bit) & 1u) {
+			uint64_t term[2];
+			uint32_t k;
+
+			term[0] = a[0];
+			term[1] = a[1];
+			for(k = 0; k < bit; k++) {
+				term[0] <<= 1;
+				term[1] <<= 1;
+			}
+			mp_crypto_mask_add64(rng, acc, acc, term);
+		}
+	}
+	if(lo) {
+		lo[0] = (uint32_t)acc[0];
+		lo[1] = (uint32_t)acc[1];
+	}
+	if(hi) {
+		hi[0] = (uint32_t)(acc[0] >> 32);
+		hi[1] = (uint32_t)(acc[1] >> 32);
+	}
+	mp_crypto_wipe(acc, sizeof(acc));
+}
+
+/**
+ * @brief High half of a * pub
+ * @param[in,out] rng Generator
+ * @param[out] r Boolean shares of the high half
+ * @param[in] a Boolean shares
+ * @param[in] pub Public multiplier
+ */
+void mp_crypto_mask_mulhi(mp_crypto_mask_rng_t *rng, uint32_t r[2], const uint32_t a[2], uint32_t pub) {
+	uint32_t hi[2];
+
+	mp_crypto_mask_mul_pub(rng, 0, hi, a, pub);
+	r[0] = hi[0];
+	mp_crypto_mask_gap(0, 0);
+	r[1] = hi[1];
+	mp_crypto_wipe(hi, sizeof(hi));
+}
+
+/**
+ * @brief a mod n, one Barrett correction
+ *
+ * mu is floor(2^32 / n). The quotient is the high half of a * mu.
+ *
+ * @param[in,out] rng Generator
+ * @param[out] r Boolean shares, may alias a
+ * @param[in] a Boolean shares
+ * @param[in] n Public modulus, greater than 1
+ * @param[in] mu Public Barrett constant, floor(2^32 / n)
+ */
+void mp_crypto_mask_barrett(mp_crypto_mask_rng_t *rng, uint32_t r[2], const uint32_t a[2], uint32_t n, uint32_t mu) {
+	uint32_t q[2], qn[2], diff[2], m[2], nn[2];
+
+	mp_crypto_mask_mul_pub(rng, 0, q, a, mu);
+	mp_crypto_mask_mul_pub(rng, qn, 0, q, n);
+	mp_crypto_mask_sub(rng, r, a, qn);
+	nn[0] = n;
+	nn[1] = 0;
+	mp_crypto_mask_sub(rng, diff, r, nn);
+	mp_crypto_mask_msb(rng, m, diff);
+	mp_crypto_mask_select(rng, r, m, r, diff);
+	mp_crypto_wipe(q, sizeof(q));
+	mp_crypto_wipe(qn, sizeof(qn));
+	mp_crypto_wipe(diff, sizeof(diff));
+	mp_crypto_wipe(m, sizeof(m));
+	mp_crypto_wipe(nn, sizeof(nn));
 }
 
 /**@}*/
