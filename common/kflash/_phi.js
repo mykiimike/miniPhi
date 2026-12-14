@@ -6,6 +6,7 @@ export const phi = {
 	define: "SUPPORT_COMMON_KFLASH",
 	sources: ["kflash.c"],
 	headers: ["kflash.h"],
+	tests: ["test/access.c"],
 	settings: [
 		{ name: "MP_KFLASH_VALUE_MAX", label: "Largest value", type: "number", unit: "bytes", default: 32, min: 4, max: 256 },
 	],

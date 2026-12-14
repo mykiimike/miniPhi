@@ -77,7 +77,8 @@
 		/**
 		 * Stores value and tells every listener of key. Nothing is written when
 		 * the value does not change. The CPU stalls while the flash is programmed:
-		 * call it from a task, never from an interrupt.
+		 * call it from a task, never from an interrupt. With PROCESS and ACCESS
+		 * that task needs MP_RIGHT_KFLASH_WRITE, even for an unchanged value.
 		 */
 		mp_ret_t mp_kflash_set(mp_kernel_t *kernel, const char *key, const void *value, int size);
 

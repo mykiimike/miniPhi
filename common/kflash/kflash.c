@@ -310,6 +310,10 @@ mp_ret_t mp_kflash_set(mp_kernel_t *kernel, const char *key, const void *value, 
 	unsigned long hash;
 	unsigned int length;
 
+#if defined(SUPPORT_COMMON_PROCESS) && defined(SUPPORT_COMMON_ACCESS)
+	if(!mp_access_check(MP_RIGHT_KFLASH_WRITE))
+		return(FALSE);
+#endif
 	if(kf->active < 0 || !key || size < 0 || size > MP_KFLASH_VALUE_MAX || (size && !value))
 		return(FALSE);
 
