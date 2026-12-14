@@ -28,6 +28,7 @@
 
 	typedef struct mp_task_handler_s mp_task_handler_t;
 	typedef struct mp_task_s mp_task_t;
+	struct mp_process_s;
 
 	typedef enum {
 		MP_TASK_SIG_OK,
@@ -104,6 +105,11 @@
 
 		/** user pointer */
 		void *user;
+
+		#ifdef SUPPORT_COMMON_PROCESS
+		/** Process holding this task's shared data and access policy. */
+		struct mp_process_s *process;
+		#endif
 
 		/** task scheduled delay */
 		unsigned long delay;
@@ -187,7 +193,13 @@
 	void mp_task_fini(mp_task_handler_t *hdl);
 	void mp_task_flush(mp_task_handler_t *hdl);
 
+	/* Task context or boot only. An interrupt sees the callback it cut and
+	 * would attach the task to that identity: never call from an ISR. */
 	mp_task_t *mp_task_create(mp_task_handler_t *hdl, char *name, mp_task_wakeup_t wakeup, void *user, unsigned long delay);
+#ifdef SUPPORT_COMMON_PROCESS
+	/* Only the system may attach to a different process. user stays private. */
+	mp_task_t *mp_task_create_in(mp_task_handler_t *hdl, struct mp_process_s *process, char *name, mp_task_wakeup_t wakeup, void *user, unsigned long delay);
+#endif
 	mp_ret_t mp_task_destroy(mp_task_t *task);
 
 	void mp_task_signal(mp_task_t *task, mp_task_signal_t signal);
@@ -195,9 +207,13 @@
 	void mp_task_delay(mp_task_t *task, unsigned long delay);
 	void mp_task_priority(mp_task_t *task, unsigned char priority);
 	/* Innermost callback on this core, NULL outside one. The running
-	 * stack keeps four frames; a deeper nest still reports the fourth.
-	 * An interrupt sees the task it cut, so it must not take a lock. */
+	 * stack keeps four frames; a deeper nest returns NULL rather than
+	 * an outer task. On a share build the pointer follows a peer switch.
+	 * Each core reads only its own frames. An interrupt sees the task
+	 * it cut and must not take a lock from that identity. */
 	mp_task_t *mp_task_current(void);
+	/** Callback nesting depth on this core, including untracked frames. */
+	int mp_task_running(void);
 	void mp_task_affinity(mp_task_t *task, unsigned char mask);
 	unsigned long mp_task_idle(mp_task_handler_t *hdl);
 

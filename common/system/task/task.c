@@ -63,7 +63,7 @@ typedef struct {
 	unsigned char share_mem[_MP_TASK_SHARE_SLOTS][_MP_TASK_SHARE_BYTES]
 		__attribute__((aligned(16)));
 	unsigned char share_used[_MP_TASK_SHARE_SLOTS];
-	mp_task_t *share_current;
+	mp_task_t *volatile share_current;
 	mp_task_t *share_launch;
 	void *share_home;
 	volatile int share_running;
@@ -124,13 +124,13 @@ void mp_task_cpu_lock(void) {
 
 	mp_interrupt_disable();
 	me = mp_cpu_id();
-	if(_mp_task_cpu_owner == me) {
+	if(__atomic_load_n(&_mp_task_cpu_owner, __ATOMIC_RELAXED) == me) {
 		_mp_task_cpu_depth++;
 		return;
 	}
 	while(__atomic_exchange_n(&_mp_task_cpu_flag, 1, __ATOMIC_ACQUIRE))
 		;
-	_mp_task_cpu_owner = me;
+	__atomic_store_n(&_mp_task_cpu_owner, me, __ATOMIC_RELAXED);
 	_mp_task_cpu_depth = 1;
 	_mp_task_cpu_irq = irq;
 }
@@ -141,7 +141,7 @@ void mp_task_cpu_unlock(void) {
 	if(--_mp_task_cpu_depth)
 		return;
 	irq = _mp_task_cpu_irq;
-	_mp_task_cpu_owner = -1;
+	__atomic_store_n(&_mp_task_cpu_owner, -1, __ATOMIC_RELAXED);
 	__atomic_store_n(&_mp_task_cpu_flag, 0, __ATOMIC_RELEASE);
 	mp_interrupt_restore(irq);
 }
@@ -173,7 +173,7 @@ void mp_cpu_mutex_take(mp_cpu_mutex_t *mutex) {
 }
 
 int mp_task_cpu_locked(void) {
-	return(_mp_task_cpu_owner == mp_cpu_id());
+	return(__atomic_load_n(&_mp_task_cpu_owner, __ATOMIC_RELAXED) == mp_cpu_id());
 }
 
 void mp_cpu_mutex_give(mp_cpu_mutex_t *mutex) {
@@ -275,16 +275,33 @@ int mp_task_cpu_locked(void) {
 #endif
 
 /* A returned callback. A dead task goes back to the free list, a live one
- * counts its delay from now. Either way no core holds it any more. */
+ * counts its delay from now. Either way no core holds it any more.
+ * STOP only asks the callback to die; retirement is this path. */
 static void _mp_task_retire(mp_task_handler_t *hdl, mp_task_t *task, unsigned long now) {
 	mp_task_cpu_lock();
 	if(task->signal == MP_TASK_SIG_DEAD) {
+#if defined(SUPPORT_COMMON_PROCESS) && defined(SUPPORT_COMMON_MEM)
+		mp_mem_release_owner(hdl->kernel, task);
+#endif
+#ifdef SUPPORT_COMMON_PROCESS
+		if(task->process) {
+			mp_process_detach(task->process);
+			task->process = NULL;
+		}
+#endif
 		mp_list_remove(&hdl->usedList, &task->item);
 		mp_list_add_last(&hdl->freeList, &task->item, task);
 		hdl->usedNumber--;
 	}
-	else
+	else {
 		task->check = now;
+#ifdef SUPPORT_COMMON_PROCESS
+		if(task->process && task->process->stopping) {
+			task->delay = 0;
+			mp_task_signal(task, MP_TASK_SIG_STOP);
+		}
+#endif
+	}
 	task->cpu = -1;
 	mp_task_cpu_unlock();
 }
@@ -355,19 +372,39 @@ void mp_task_flush(mp_task_handler_t *hdl) {
 	mp_task_init(hdl->kernel, hdl);
 }
 
+#ifdef SUPPORT_COMMON_PROCESS
 mp_task_t *mp_task_create(mp_task_handler_t *hdl, char *name, mp_task_wakeup_t wakeup, void *user, unsigned long delay) {
+	mp_process_t *process = mp_process_current();
+
+	/* kernel.c starts tasks before mp_process_boot(). Refuse a missing
+	 * process rather than attaching an unbooted systemProcess. */
+	if(!mp_task_running()) {
+		if(!hdl || !hdl->kernel || hdl->kernel->systemProcess.kernel != hdl->kernel)
+			return(NULL);
+		process = &hdl->kernel->systemProcess;
+	}
+	return(mp_task_create_in(hdl, process, name, wakeup, user, delay));
+}
+
+mp_task_t *mp_task_create_in(mp_task_handler_t *hdl, struct mp_process_s *process, char *name, mp_task_wakeup_t wakeup, void *user, unsigned long delay) {
+#else
+mp_task_t *mp_task_create(mp_task_handler_t *hdl, char *name, mp_task_wakeup_t wakeup, void *user, unsigned long delay) {
+#endif
 	mp_task_t *task;
 	mp_task_lock_t key;
 
-	key = mp_task_lock(MP_TASK_CEILING_KERNEL);
-	_MP_TASK_SMP_BEGIN
-
-	/* assert */
-	if(hdl->freeList.first == NULL) {
-		_MP_TASK_SMP_END
-		mp_task_unlock(key);
+	if(!hdl || !wakeup)
 		return(NULL);
-	}
+	key = mp_task_lock(MP_TASK_CEILING_KERNEL);
+	mp_task_cpu_lock();
+
+	if(!hdl->freeList.first)
+		goto refused;
+#ifdef SUPPORT_COMMON_PROCESS
+	if(!process || !hdl->kernel || hdl != &hdl->kernel->tasks ||
+			!mp_process_attach(process, hdl->kernel))
+		goto refused;
+#endif
 
 	/* allocate task */
 	task = hdl->freeList.last->user;
@@ -375,7 +412,7 @@ mp_task_t *mp_task_create(mp_task_handler_t *hdl, char *name, mp_task_wakeup_t w
 	/* remove from freeList */
 	mp_list_remove(&hdl->freeList, &task->item);
 
-	/* prepare task */
+	/* prepare task before it is visible on usedList */
 
 	task->handler = hdl;
 	task->check = mp_clock_ticks();
@@ -393,6 +430,9 @@ mp_task_t *mp_task_create(mp_task_handler_t *hdl, char *name, mp_task_wakeup_t w
 	task->share_ticks = 0;
 	task->cpu = -1;
 	task->affinity = MP_TASK_CPU_ANY;
+#ifdef SUPPORT_COMMON_PROCESS
+	task->process = process;
+#endif
 
 	hdl->usedNumber++;
 
@@ -402,9 +442,14 @@ mp_task_t *mp_task_create(mp_task_handler_t *hdl, char *name, mp_task_wakeup_t w
 	task->signal = MP_TASK_SIG_OK;
 	mp_task_signal(task, MP_TASK_SIG_OK);
 
-	_MP_TASK_SMP_END
+	mp_task_cpu_unlock();
 	mp_task_unlock(key);
 	return(task);
+
+refused:
+	mp_task_cpu_unlock();
+	mp_task_unlock(key);
+	return(NULL);
 }
 
 mp_ret_t mp_task_destroy(mp_task_t *task) {
@@ -477,14 +522,27 @@ int mp_task_running(void) {
 
 mp_task_t *mp_task_current(void) {
 	int n;
+	int cpu;
+	_mp_task_core_t *core;
 
-	n = _mp_task_running_n;
-	if(n <= 0)
+	/* This core only. Another core's frames are not a fallback. */
+	cpu = mp_cpu_id();
+	if(cpu < 0 || cpu >= MP_CPUS)
 		return(NULL);
+	core = &_mp_task_core[cpu];
+	n = core->running_n;
 	/* Past the stored frames the innermost pointer was not kept. */
 	if(n > _MP_TASK_PASS_NEST)
-		n = _MP_TASK_PASS_NEST;
-	return(_mp_task_running[n - 1]);
+		return(NULL);
+#if MP_TASK_SHARE
+	/* A peer switch leaves execute() waiting on the original task.
+	 * Nested callbacks still sit on the running stack above that wait. */
+	if(core->share_running && core->share_current && n <= 1)
+		return(core->share_current);
+#endif
+	if(n <= 0)
+		return(NULL);
+	return(core->running[n - 1]);
 }
 
 /* A long callback keeps the outer pass open. A task that already returned
@@ -944,6 +1002,10 @@ void mp_task_execute(mp_task_handler_t *hdl, mp_task_t *task, unsigned long now)
 /* The task is claimed by this core. */
 static void _mp_task_execute_held(mp_task_handler_t *hdl, mp_task_t *task, unsigned long now) {
 	int slot;
+
+	/* UP never claims through the SMP path, but stop() treats cpu < 0 as
+	 * idle. Mark the callback live so a stopping process waits until retire. */
+	task->cpu = (signed char)mp_cpu_id();
 
 	slot = (int)(task - hdl->tasks);
 	if(slot >= 0 && slot < MP_TASK_MAX)

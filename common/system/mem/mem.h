@@ -38,17 +38,32 @@
 			unsigned char data[MP_MEM_CHUNK];
 			unsigned long canary;
 
-			/* next free chunk masked with the key, only meaningful while free */
-			uintptr_t next;
+			/*
+			 * next is the free-list link, masked with the key, and is only
+			 * meaningful while the chunk is free. With process ownership the
+			 * same word holds the owner while the chunk is handed out.
+			 */
+			union {
+				uintptr_t next;
+				#ifdef SUPPORT_COMMON_PROCESS
+					const void *owner;
+				#endif
+			};
 		};
 
 		/* every byte of MP_MEM_SIZE that holds a whole chunk is used */
 		#define MP_MEM_CHUNKS ((int)(MP_MEM_SIZE / sizeof(mp_mem_chunk_t)))
 
-		/** chunks handed out, and how many mp_mem_erase() prepared */
+		/**
+		 * used is the chunks handed out now, total how many mp_mem_erase()
+		 * prepared, peak the most ever handed out since the last erase, and
+		 * corruptions how many bad chunks were caught since the last erase.
+		 */
 		typedef struct {
 			int used;
 			int total;
+			int peak;
+			int corruptions;
 		} mp_mem_state_t;
 
 		mp_ret_t mp_mem_erase(mp_kernel_t *kernel);
@@ -56,6 +71,12 @@
 		void mp_mem_free(mp_kernel_t *kernel, void *ptr);
 		void mp_mem_state(mp_mem_state_t *state);
 		mp_ret_t mp_mem_rekey(mp_kernel_t *kernel);
+
+		#ifdef SUPPORT_COMMON_PROCESS
+			void *mp_mem_alloc_owned(mp_kernel_t *kernel, int size, const void *owner);
+			mp_ret_t mp_mem_free_owned(mp_kernel_t *kernel, void *ptr, const void *owner);
+			void mp_mem_release_owner(mp_kernel_t *kernel, const void *owner);
+		#endif
 	#endif
 
 #endif
