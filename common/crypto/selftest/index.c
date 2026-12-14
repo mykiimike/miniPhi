@@ -42,6 +42,22 @@ if(mp_crypto_selftest_find("AES") && mp_crypto_selftest("AES") != YES)
 @endcode
 */
 
+#if (defined(MP_CRYPTO_SELFTEST_BLAKE2S) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S)) || \
+	(defined(MP_CRYPTO_SELFTEST_BLAKE2B) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2) && MP_CRYPTO_BLAKE2B)
+/* The catalog has one BLAKE2 card; it runs every enabled variant check. */
+static mp_bool_t _selftest_blake2(void) {
+#if defined(MP_CRYPTO_SELFTEST_BLAKE2S) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S)
+	if(mp_crypto_selftest_blake2s() != YES)
+		return(NO);
+#endif
+#if defined(MP_CRYPTO_SELFTEST_BLAKE2B) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2) && MP_CRYPTO_BLAKE2B
+	if(mp_crypto_selftest_blake2b() != YES)
+		return(NO);
+#endif
+	return(YES);
+}
+#endif
+
 static const mp_crypto_selftest_t _table[] = {
 #if defined(MP_CRYPTO_SELFTEST_AES) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_AES)
 	{ "AES", "AES", "cipher", mp_crypto_selftest_aes },
@@ -64,14 +80,24 @@ static const mp_crypto_selftest_t _table[] = {
 #if defined(MP_CRYPTO_SELFTEST_SHA512) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA512)
 	{ "SHA512", "SHA-512", "hash", mp_crypto_selftest_sha512 },
 #endif
+#if (defined(MP_CRYPTO_SELFTEST_BLAKE2S) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S)) || \
+	(defined(MP_CRYPTO_SELFTEST_BLAKE2B) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2) && MP_CRYPTO_BLAKE2B)
+	{ "BLAKE2", "BLAKE2", "hash", _selftest_blake2 },
+#endif
 #if defined(MP_CRYPTO_SELFTEST_BLAKE2S) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S)
 	{ "BLAKE2S", "BLAKE2s", "hash", mp_crypto_selftest_blake2s },
+#endif
+#if defined(MP_CRYPTO_SELFTEST_BLAKE2B) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2) && MP_CRYPTO_BLAKE2B
+	{ "BLAKE2B", "BLAKE2b", "hash", mp_crypto_selftest_blake2b },
 #endif
 #if defined(MP_CRYPTO_SELFTEST_SHAKE) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHAKE)
 	{ "SHAKE", "SHA-3 / SHAKE", "hash", mp_crypto_selftest_shake },
 #endif
 #if defined(MP_CRYPTO_SELFTEST_HMAC) && defined(SUPPORT_COMMON_CRYPTO_MAC_HMAC) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256)
 	{ "HMAC", "HMAC", "mac", mp_crypto_selftest_hmac },
+#endif
+#if defined(MP_CRYPTO_SELFTEST_ARGON2) && defined(SUPPORT_COMMON_CRYPTO_KDF_ARGON2)
+	{ "ARGON2", "Argon2", "kdf", mp_crypto_selftest_argon2 },
 #endif
 #if defined(MP_CRYPTO_SELFTEST_HKDF) && defined(SUPPORT_COMMON_CRYPTO_KDF_HKDF) && defined(SUPPORT_COMMON_CRYPTO_MAC_HMAC) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256)
 	{ "HKDF", "HKDF", "kdf", mp_crypto_selftest_hkdf },

@@ -48,6 +48,9 @@
 		#ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
 			mp_crypto_blake2s_t blake2s;
 		#endif
+		#if MP_CRYPTO_BLAKE2B
+			mp_crypto_blake2b_t blake2b;
+		#endif
 		#ifdef SUPPORT_COMMON_CRYPTO_MAC_POLY1305
 			mp_crypto_poly1305_t poly1305;
 		#endif
@@ -58,12 +61,16 @@
 	/** @} */
 
 	/**
-	 * "HMAC-SHA256", "hmac-sha-256", "BLAKE2S"...
+	 * "HMAC-SHA256", "hmac-sha-256", "BLAKE2S", "BLAKE2B"...
 	 * FALSE when the build does not carry name or the key does not fit; mac is then cleared.
 	 */
 	mp_ret_t mp_crypto_mac_init(mp_crypto_mac_t *mac, const char *name, const void *key, unsigned int keylen);
 	void mp_crypto_mac_update(mp_crypto_mac_t *mac, const void *data, unsigned int size);
-	/** writes the tag, at most MP_CRYPTO_MAC_SIZE_MAX bytes, returns its size, 0 when not started; wipes the context */
+	/**
+	 * Writes the tag, at most MP_CRYPTO_MAC_SIZE_MAX bytes, and returns its size.
+	 * 0 when mac was not started, the output is invalid, or the operation fails.
+	 * The context is wiped afterwards unless tag is missing or overlaps mac.
+	 */
 	unsigned int mp_crypto_mac_final(mp_crypto_mac_t *mac, uint8_t *tag);
 	/** wipes a context that will not reach mp_crypto_mac_final() */
 	void mp_crypto_mac_free(mp_crypto_mac_t *mac);

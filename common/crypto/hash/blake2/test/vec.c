@@ -168,6 +168,8 @@ int main(void) {
 			return(host_fail("blake2s null data"));
 		if(mp_crypto_blake2s_final(&ctx, NULL) != FALSE)
 			return(host_fail("blake2s null digest"));
+		if(mp_crypto_blake2s_final(&ctx, ctx.block) != FALSE)
+			return(host_fail("blake2s digest overlaps context"));
 		if(mp_crypto_blake2s_final(&ctx, dig) != TRUE || !host_mem(dig, b2_at(1, 2), 32))
 			return(host_fail("blake2s null digest"));
 		memset(dig, 0xa5, sizeof(dig));
@@ -323,6 +325,9 @@ int main(void) {
 				return(host_fail("blake2s shares overlap"));
 			if(mp_crypto_blake2s_update(&ctx, msg, 8) != TRUE)
 				return(host_fail("blake2s shares overlap"));
+			if(mp_crypto_blake2s_final_shares(&ctx, held, ctx.block) != FALSE || ctx.dead
+				|| mp_crypto_blake2s_final_shares(&ctx, ctx.block, held) != FALSE || ctx.dead)
+				return(host_fail("blake2s share overlaps context"));
 			{
 				uint8_t buf[48];
 

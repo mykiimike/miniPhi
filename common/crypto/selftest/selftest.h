@@ -99,11 +99,17 @@
 	#if defined(MP_CRYPTO_SELFTEST_BLAKE2S) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S)
 		mp_bool_t mp_crypto_selftest_blake2s(void);
 	#endif
+	#if defined(MP_CRYPTO_SELFTEST_BLAKE2B) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2) && MP_CRYPTO_BLAKE2B
+		mp_bool_t mp_crypto_selftest_blake2b(void);
+	#endif
 	#if defined(MP_CRYPTO_SELFTEST_SHAKE) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHAKE)
 		mp_bool_t mp_crypto_selftest_shake(void);
 	#endif
 	#if defined(MP_CRYPTO_SELFTEST_HMAC) && defined(SUPPORT_COMMON_CRYPTO_MAC_HMAC) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256)
 		mp_bool_t mp_crypto_selftest_hmac(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ARGON2) && defined(SUPPORT_COMMON_CRYPTO_KDF_ARGON2)
+		mp_bool_t mp_crypto_selftest_argon2(void);
 	#endif
 	#if defined(MP_CRYPTO_SELFTEST_HKDF) && defined(SUPPORT_COMMON_CRYPTO_KDF_HKDF) && defined(SUPPORT_COMMON_CRYPTO_MAC_HMAC) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256)
 		mp_bool_t mp_crypto_selftest_hkdf(void);

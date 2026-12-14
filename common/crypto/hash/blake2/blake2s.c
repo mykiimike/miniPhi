@@ -20,7 +20,14 @@
 
 #include <mp.h>
 
-#ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
+#if defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S) && !defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2)
+#define SUPPORT_COMMON_CRYPTO_HASH_BLAKE2
+#endif
+#if defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2) && !defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S)
+#define SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
+#endif
+
+#ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2
 
 #include <crypto/ct.h>
 #ifdef MP_CRYPTO_SCA
@@ -580,34 +587,22 @@ mp_ret_t mp_crypto_blake2s_update(mp_crypto_blake2s_t *ctx, const void *data, un
 	return(_blake2s_soft_update(ctx, data, size));
 }
 
-/**
- * @brief End a digest
- *
- * On success the context is wiped and left dead. Start again with
- * mp_crypto_blake2s_init(). A second call returns FALSE and does not
- * write digest. A keyed digest under MP_CRYPTO_SCA is recombined into
- * digest here, because that buffer is the MAC returned to the caller.
- * On failure digest is left as the caller passed it.
- *
- * @param[in] ctx Context
- * @param[out] digest MP_CRYPTO_BLAKE2S_SIZE bytes
- * @return FALSE when the context is dead, digest is missing, or a keyed
- * digest has no entropy. A missing digest leaves the context unchanged.
- */
-#ifdef MP_CRYPTO_SCA
-static int _blake2s_overlap(const void *a, const void *b, size_t n) {
+static int _blake2s_overlap(const void *a, size_t n, const void *b, size_t m) {
 	uintptr_t x = (uintptr_t)a;
 	uintptr_t y = (uintptr_t)b;
 
-	if(x < y)
-		return((uintptr_t)n > y - x);
-	return((uintptr_t)n > x - y);
+	return(x < y ? y - x < n : x - y < m);
 }
 
+#ifdef MP_CRYPTO_SCA
 mp_ret_t mp_crypto_blake2s_final_shares(mp_crypto_blake2s_t *ctx, uint8_t out0[MP_CRYPTO_BLAKE2S_SIZE], uint8_t out1[MP_CRYPTO_BLAKE2S_SIZE]) {
-	if(ctx->dead)
+	if(!ctx || ctx->dead)
 		return(FALSE);
-	if(!ctx->keyed || !out0 || !out1 || _blake2s_overlap(out0, out1, MP_CRYPTO_BLAKE2S_SIZE)) {
+	if((out0 && _blake2s_overlap(out0, MP_CRYPTO_BLAKE2S_SIZE, ctx, sizeof(*ctx)))
+		|| (out1 && _blake2s_overlap(out1, MP_CRYPTO_BLAKE2S_SIZE, ctx, sizeof(*ctx))))
+		return(FALSE);
+	if(!ctx->keyed || !out0 || !out1
+		|| _blake2s_overlap(out0, MP_CRYPTO_BLAKE2S_SIZE, out1, MP_CRYPTO_BLAKE2S_SIZE)) {
 		_blake2s_kill(ctx);
 		return(FALSE);
 	}
@@ -615,12 +610,26 @@ mp_ret_t mp_crypto_blake2s_final_shares(mp_crypto_blake2s_t *ctx, uint8_t out0[M
 }
 #endif
 
+/**
+ * @brief End a digest
+ *
+ * On success the context is wiped and left dead. Start again with
+ * mp_crypto_blake2s_init(). A second call returns FALSE and does not
+ * write digest. A keyed digest under MP_CRYPTO_SCA is recombined into
+ * digest here, because that buffer is the MAC returned to the caller.
+ *
+ * @param[in] ctx Context
+ * @param[out] digest MP_CRYPTO_BLAKE2S_SIZE bytes
+ * @return FALSE when ctx is missing or dead, digest is missing or overlaps
+ * ctx, the counter would wrap, or a keyed digest has no entropy.
+ * A missing or overlapping digest leaves the context unchanged.
+ */
 mp_ret_t mp_crypto_blake2s_final(mp_crypto_blake2s_t *ctx, uint8_t digest[MP_CRYPTO_BLAKE2S_SIZE]) {
 	int i;
 
-	if(ctx->dead)
+	if(!ctx || ctx->dead)
 		return(FALSE);
-	if(!digest)
+	if(!digest || _blake2s_overlap(digest, MP_CRYPTO_BLAKE2S_SIZE, ctx, sizeof(*ctx)))
 		return(FALSE);
 #ifdef MP_CRYPTO_SCA
 	if(ctx->keyed)

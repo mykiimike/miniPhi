@@ -58,6 +58,22 @@ and a member in the union of hash.h.
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
 _MP_CRYPTO_HASH_WRAP(blake2s, mp_crypto_blake2s_t)
 #endif
+#if MP_CRYPTO_BLAKE2B
+static void _mp_crypto_hash_blake2b_init(void *ctx) {
+	(void)mp_crypto_blake2b_init((mp_crypto_blake2b_t *)ctx, MP_CRYPTO_BLAKE2B_SIZE);
+}
+static void _mp_crypto_hash_blake2b_update(void *ctx, const void *data, unsigned int size) {
+	mp_crypto_blake2b_t *b = ctx;
+
+	if(mp_crypto_blake2b_update(b, data, size) != TRUE) {
+		mp_crypto_wipe(b, sizeof(*b));
+		b->dead = 1;
+	}
+}
+static void _mp_crypto_hash_blake2b_final(void *ctx, uint8_t *digest) {
+	(void)mp_crypto_blake2b_final((mp_crypto_blake2b_t *)ctx, digest);
+}
+#endif
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_SHA1
 _MP_CRYPTO_HASH_WRAP(sha1, mp_crypto_sha1_t)
 #endif
@@ -78,6 +94,9 @@ _MP_CRYPTO_HASH_WRAP(sha3_512, mp_crypto_sha3_512_t)
 static const mp_crypto_hash_algo_t _mp_crypto_hash_algos[] = {
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
 	_MP_CRYPTO_HASH_ENTRY(blake2s, "BLAKE2S", "BLAKE2s", MP_CRYPTO_BLAKE2S_SIZE, MP_CRYPTO_BLAKE2S_BLOCK),
+#endif
+#if MP_CRYPTO_BLAKE2B
+	_MP_CRYPTO_HASH_ENTRY(blake2b, "BLAKE2B", "BLAKE2b-512", MP_CRYPTO_BLAKE2B_SIZE, MP_CRYPTO_BLAKE2B_BLOCK),
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_SHA1
 	_MP_CRYPTO_HASH_ENTRY(sha1, "SHA1", "SHA-1", MP_CRYPTO_SHA1_SIZE, MP_CRYPTO_SHA1_BLOCK),
@@ -192,15 +211,28 @@ void mp_crypto_hash_update(mp_crypto_hash_t *hash, const void *data, unsigned in
  *
  * @param[in] hash Context
  * @param[out] digest At least MP_CRYPTO_HASH_SIZE_MAX bytes, or mp_crypto_hash_size()
- * @return Bytes written, 0 when hash was not started
+ * @return Bytes written, or 0 when hash was not started, digest is missing
+ * or overlaps hash, or an algorithm reports failure. An invalid digest leaves hash usable.
  */
 unsigned int mp_crypto_hash_digest(mp_crypto_hash_t *hash, uint8_t *digest) {
 	unsigned int size;
+	uintptr_t h, d;
 
-	if(!hash->algo)
+	if(!hash || !hash->algo || !digest)
 		return(0);
 	size = hash->algo->size;
-	hash->algo->final(&hash->ctx, digest);
+	h = (uintptr_t)hash;
+	d = (uintptr_t)digest;
+	if(d < h ? h - d < size : d - h < sizeof(*hash))
+		return(0);
+#if MP_CRYPTO_BLAKE2B
+	if(hash->algo->final == _mp_crypto_hash_blake2b_final) {
+		if(mp_crypto_blake2b_final(&hash->ctx.blake2b, digest) != TRUE)
+			size = 0;
+	}
+	else
+#endif
+		hash->algo->final(&hash->ctx, digest);
 	mp_crypto_hash_free(hash);
 	return(size);
 }

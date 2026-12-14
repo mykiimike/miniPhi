@@ -141,6 +141,9 @@ export function analyze(catalog, sel, exists) {
 
 	const kernel = catalog.kernel
 	const modules = new Map(catalog.modules.map((record) => [record.name, record]))
+	/* BLAKE2s and BLAKE2b now share a module; keep saved BLAKE2S selections. */
+	if (modules.has("BLAKE2") && !modules.has("BLAKE2S"))
+		modules.set("BLAKE2S", modules.get("BLAKE2"))
 	const drivers = new Map(catalog.drivers.map((record) => [record.name, record]))
 
 	const driverState = new Map()
@@ -179,6 +182,7 @@ export function analyze(catalog, sel, exists) {
 			issue("error", "kernel", (by || "The selection") + " needs " + name + ", which has no _phi.js.")
 			return null
 		}
+		name = record.name
 		let entry = moduleState.get(name)
 		if (!entry) {
 			entry = { state: record.data.required ? "required" : "auto", by: new Set() }
@@ -351,6 +355,8 @@ export function analyze(catalog, sel, exists) {
 		const found = settings.find((setting) => setting.name === name)
 		return found ? found.value : undefined
 	}
+	if (moduleState.has("ARGON2") && String(settingValue("MP_CRYPTO_BLAKE2B")) === "0")
+		issue("error", "kernel", "Argon2 requires BLAKE2b.", [{ setting: "MP_CRYPTO_BLAKE2B" }])
 
 	const pins = {}
 	const gates = {}

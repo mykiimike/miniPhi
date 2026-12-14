@@ -220,6 +220,11 @@ void mp_crypto_mask_and(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t
 
 /**
  * @brief z = x + y mod 2^32, Boolean shares
+ *
+ * y is refreshed first, so x and y may come from one sharing. The propagate
+ * share is x ^ y ^ r, and the low bit of the output mask includes r: the
+ * generate is shifted up by one before it is xored in.
+ *
  * @param[in,out] rng Generator
  * @param[out] z Boolean shares, may alias x or y
  * @param[in] x Boolean shares
@@ -227,13 +232,22 @@ void mp_crypto_mask_and(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t
  */
 void mp_crypto_mask_add(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], const uint32_t y[2]) {
 	uint32_t p[2], g[2], h[2], t[2], s0, s1;
+	uint32_t r, xl[2], yl[2];
 	unsigned int sh;
 
-	p[0] = x[0] ^ y[0];
-	p[1] = x[1] ^ y[1];
+	xl[0] = x[0];
+	xl[1] = x[1];
+	yl[0] = y[0];
+	yl[1] = y[1];
+	r = mp_crypto_mask_word(rng);
+	yl[0] = mp_ct_barrier(yl[0] ^ r);
+	yl[1] = mp_ct_barrier(yl[1] ^ r);
+	p[0] = xl[0] ^ yl[0];
+	p[1] = xl[1] ^ yl[1];
+	MP_CRYPTO_MASK_PROBE(p[0]);
 	s0 = p[0];
 	s1 = p[1];
-	mp_crypto_mask_and(rng, g, x, y);
+	mp_crypto_mask_and(rng, g, xl, yl);
 	for(sh = 1; sh < 32; sh <<= 1) {
 		t[0] = g[0] << sh;
 		t[1] = g[1] << sh;
@@ -253,10 +267,15 @@ void mp_crypto_mask_add(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t
 	mp_crypto_wipe(g, sizeof(g));
 	mp_crypto_wipe(h, sizeof(h));
 	mp_crypto_wipe(t, sizeof(t));
+	mp_crypto_wipe(xl, sizeof(xl));
+	mp_crypto_wipe(yl, sizeof(yl));
 }
 
 /**
  * @brief z = x - y mod 2^32, Boolean shares: x + ~y + 1
+ *
+ * Both additions refresh an operand, so x and y may come from one sharing.
+ *
  * @param[in,out] rng Generator
  * @param[out] z Boolean shares, may alias x or y
  * @param[in] x Boolean shares
@@ -310,6 +329,10 @@ void mp_crypto_mask_and64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64
 
 /**
  * @brief z = x + y mod 2^64, Boolean shares
+ *
+ * y is refreshed first, so x and y may come from one sharing. The propagate
+ * share is x ^ y ^ r, and the low bit of the output mask includes r.
+ *
  * @param[in,out] rng Generator
  * @param[out] z Boolean shares, may alias x or y
  * @param[in] x Boolean shares
@@ -317,13 +340,23 @@ void mp_crypto_mask_and64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64
  */
 void mp_crypto_mask_add64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64_t x[2], const uint64_t y[2]) {
 	uint64_t p[2], g[2], h[2], t[2], s0, s1;
+	uint64_t r, xl[2], yl[2];
 	unsigned int sh;
 
-	p[0] = x[0] ^ y[0];
-	p[1] = x[1] ^ y[1];
+	xl[0] = x[0];
+	xl[1] = x[1];
+	yl[0] = y[0];
+	yl[1] = y[1];
+	r = ((uint64_t)mp_crypto_mask_word(rng) << 32) | mp_crypto_mask_word(rng);
+	yl[0] = mp_ct_barrier64(yl[0] ^ r);
+	yl[1] = mp_ct_barrier64(yl[1] ^ r);
+	p[0] = xl[0] ^ yl[0];
+	p[1] = xl[1] ^ yl[1];
+	MP_CRYPTO_MASK_PROBE((uint32_t)p[0]);
+	MP_CRYPTO_MASK_PROBE((uint32_t)(p[0] >> 32));
 	s0 = p[0];
 	s1 = p[1];
-	mp_crypto_mask_and64(rng, g, x, y);
+	mp_crypto_mask_and64(rng, g, xl, yl);
 	for(sh = 1; sh < 64; sh <<= 1) {
 		t[0] = g[0] << sh;
 		t[1] = g[1] << sh;
@@ -342,6 +375,8 @@ void mp_crypto_mask_add64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64
 	mp_crypto_wipe(g, sizeof(g));
 	mp_crypto_wipe(h, sizeof(h));
 	mp_crypto_wipe(t, sizeof(t));
+	mp_crypto_wipe(xl, sizeof(xl));
+	mp_crypto_wipe(yl, sizeof(yl));
 }
 
 static uint32_t _low(unsigned int k) {
@@ -397,6 +432,104 @@ void mp_crypto_mask_b2a(mp_crypto_mask_rng_t *rng, uint32_t x[2], unsigned int k
 	MP_CRYPTO_MASK_PROBE(a);
 	x[0] = a & _low(k);
 	x[1] = r & _low(k);
+}
+
+/* Low 64 bits of a * b. Three 32-bit products; the high*high term sits above bit 63. */
+static uint64_t _mul64_lo(uint64_t a, uint64_t b) {
+	uint32_t al = (uint32_t)a, ah = (uint32_t)(a >> 32);
+	uint32_t bl = (uint32_t)b, bh = (uint32_t)(b >> 32);
+	uint64_t p0 = mp_ct_mul(al, bl);
+	uint64_t p1 = mp_ct_mul(al, bh);
+	uint64_t p2 = mp_ct_mul(ah, bl);
+
+	return(mp_ct_barrier64(p0 + (p1 << 32) + (p2 << 32)));
+}
+
+static uint64_t _mask_fresh64(mp_crypto_mask_rng_t *rng) {
+	return(((uint64_t)mp_crypto_mask_word(rng) << 32) | mp_crypto_mask_word(rng));
+}
+
+/**
+ * @brief Boolean shares to arithmetic shares mod 2^64, in place
+ *
+ * Same Goubin step as mp_crypto_mask_b2a(), on the full word. The second
+ * share is the arithmetic share and is not replaced.
+ *
+ * @param[in,out] rng Generator
+ * @param[in,out] x x[0] ^ x[1] in, x[0] + x[1] out
+ */
+void mp_crypto_mask_b2a64(mp_crypto_mask_rng_t *rng, uint64_t x[2]) {
+	uint64_t xp = x[0], r = x[1];
+	uint64_t g = _mask_fresh64(rng);
+	uint64_t t, a;
+
+	t = mp_ct_barrier64(xp ^ g);
+	t = mp_ct_barrier64(t - g);
+	t = mp_ct_barrier64(t ^ xp);
+	g = mp_ct_barrier64(g ^ r);
+	a = mp_ct_barrier64(xp ^ g);
+	a = mp_ct_barrier64(a - g);
+	a = mp_ct_barrier64(a ^ t);
+	MP_CRYPTO_MASK_PROBE((uint32_t)t);
+	MP_CRYPTO_MASK_PROBE((uint32_t)a);
+	x[0] = a;
+	x[1] = r;
+	mp_crypto_wipe(&xp, sizeof(xp));
+	mp_crypto_wipe(&g, sizeof(g));
+	mp_crypto_wipe(&t, sizeof(t));
+	mp_crypto_wipe(&a, sizeof(a));
+}
+
+/**
+ * @brief Arithmetic shares mod 2^64 to Boolean shares, in place
+ * @param[in,out] rng Generator
+ * @param[in,out] x x[0] + x[1] in, x[0] ^ x[1] out
+ */
+void mp_crypto_mask_a2b64(mp_crypto_mask_rng_t *rng, uint64_t x[2]) {
+	uint64_t a[2], b[2];
+
+	a[0] = x[0];
+	a[1] = 0;
+	mp_crypto_mask_refresh64(rng, a);
+	b[0] = x[1];
+	b[1] = 0;
+	mp_crypto_mask_refresh64(rng, b);
+	mp_crypto_mask_add64(rng, x, a, b);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(b, sizeof(b));
+}
+
+/**
+ * @brief z = x * y mod 2^64, arithmetic shares
+ *
+ * z0 = x0*y0 + r, then z1 = x1*y1 + (x0*y1 - r) + x1*y0. The fresh r is
+ * applied before any cross term is stored next to its pair, so the two
+ * shares of one value are not recombined.
+ *
+ * @param[in,out] rng Generator
+ * @param[out] z Arithmetic shares. Must not alias x or y
+ * @param[in] x Arithmetic shares
+ * @param[in] y Arithmetic shares
+ */
+void mp_crypto_mask_mul_a64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64_t x[2], const uint64_t y[2]) {
+	uint64_t r = _mask_fresh64(rng);
+	uint64_t t, z0, z1;
+
+	z0 = _mul64_lo(x[0], y[0]);
+	z0 = mp_ct_barrier64(z0 + r);
+	z1 = _mul64_lo(x[1], y[1]);
+	t = _mul64_lo(x[0], y[1]);
+	t = mp_ct_barrier64(t - r);
+	z1 = mp_ct_barrier64(z1 + t);
+	t = _mul64_lo(x[1], y[0]);
+	z1 = mp_ct_barrier64(z1 + t);
+	MP_CRYPTO_MASK_PROBE((uint32_t)z0);
+	z[0] = z0;
+	z[1] = z1;
+	mp_crypto_wipe(&r, sizeof(r));
+	mp_crypto_wipe(&t, sizeof(t));
+	mp_crypto_wipe(&z0, sizeof(z0));
+	mp_crypto_wipe(&z1, sizeof(z1));
 }
 
 /* r = x - y mod 2^(32 words), no branch on the values */
@@ -558,6 +691,8 @@ static void _reduce_q(mp_crypto_mask_rng_t *rng, uint32_t s[2], uint32_t q) {
 	const uint32_t nq[2] = { 0u - q, 0u };
 
 	mp_crypto_mask_add(rng, d, s, nq);
+	/* d is s minus a public q, so the two sharings are correlated */
+	mp_crypto_mask_refresh(rng, d);
 	/* the sign of s - q, spread over the word: all ones keeps s */
 	m[0] = 0u - (d[0] >> 31);
 	m[1] = 0u - (d[1] >> 31);
@@ -666,25 +801,39 @@ uint32_t mp_crypto_mask_is_zero(mp_crypto_mask_rng_t *rng, const uint32_t x[2]) 
 
 /**
  * @brief z = x | y
+ *
+ * y is refreshed before x ^ y, so x and y may come from one sharing.
+ *
  * @param[in,out] rng Generator
  * @param[out] z Boolean shares, may alias x or y
  * @param[in] x Boolean shares
  * @param[in] y Boolean shares
  */
 void mp_crypto_mask_or(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], const uint32_t y[2]) {
-	uint32_t u[2], t[2];
+	uint32_t r, xl[2], yl[2], t[2], u0, u1;
 
-	u[0] = x[0] ^ y[0];
-	u[1] = x[1] ^ y[1];
-	mp_crypto_mask_and(rng, t, x, y);
-	z[0] = u[0] ^ t[0];
-	z[1] = u[1] ^ t[1];
-	mp_crypto_wipe(u, sizeof(u));
+	xl[0] = x[0];
+	xl[1] = x[1];
+	yl[0] = y[0];
+	yl[1] = y[1];
+	r = mp_crypto_mask_word(rng);
+	yl[0] = mp_ct_barrier(yl[0] ^ r);
+	yl[1] = mp_ct_barrier(yl[1] ^ r);
+	u0 = xl[0] ^ yl[0];
+	u1 = xl[1] ^ yl[1];
+	mp_crypto_mask_and(rng, t, xl, yl);
+	z[0] = u0 ^ t[0];
+	z[1] = u1 ^ t[1];
+	mp_crypto_wipe(xl, sizeof(xl));
+	mp_crypto_wipe(yl, sizeof(yl));
 	mp_crypto_wipe(t, sizeof(t));
 }
 
 /**
  * @brief dst = a when mask is all ones, b when mask is 0
+ *
+ * b is refreshed before a ^ b, so a and b may come from one sharing.
+ *
  * @param[in,out] rng Generator
  * @param[out] dst Boolean shares, may alias a, b or mask
  * @param[in] mask Boolean shares of 0 or all ones
@@ -692,14 +841,25 @@ void mp_crypto_mask_or(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t 
  * @param[in] b Boolean shares
  */
 void mp_crypto_mask_select(mp_crypto_mask_rng_t *rng, uint32_t dst[2], const uint32_t mask[2], const uint32_t a[2], const uint32_t b[2]) {
-	uint32_t d[2], t[2];
+	uint32_t r, al[2], bl[2], ml[2], t[2];
 
-	d[0] = a[0] ^ b[0];
-	d[1] = a[1] ^ b[1];
-	mp_crypto_mask_and(rng, t, d, mask);
-	dst[0] = b[0] ^ t[0];
-	dst[1] = b[1] ^ t[1];
-	mp_crypto_wipe(d, sizeof(d));
+	al[0] = a[0];
+	al[1] = a[1];
+	bl[0] = b[0];
+	bl[1] = b[1];
+	ml[0] = mask[0];
+	ml[1] = mask[1];
+	r = mp_crypto_mask_word(rng);
+	bl[0] = mp_ct_barrier(bl[0] ^ r);
+	bl[1] = mp_ct_barrier(bl[1] ^ r);
+	al[0] ^= bl[0];
+	al[1] ^= bl[1];
+	mp_crypto_mask_and(rng, t, al, ml);
+	dst[0] = bl[0] ^ t[0];
+	dst[1] = bl[1] ^ t[1];
+	mp_crypto_wipe(al, sizeof(al));
+	mp_crypto_wipe(bl, sizeof(bl));
+	mp_crypto_wipe(ml, sizeof(ml));
 	mp_crypto_wipe(t, sizeof(t));
 }
 
@@ -742,19 +902,28 @@ void mp_crypto_mask_msb(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t
 /**
  * @brief Shares of all ones when x equals y
  *
- * mp_crypto_mask_zero_mask() on x ^ y. The opened mask is all ones
+ * y is refreshed before x ^ y, so x and y may come from one sharing.
+ * mp_crypto_mask_zero_mask() on that difference. The mask is all ones
  * exactly when the two words are equal.
  *
  * @param[in,out] rng Generator
- * @param[out] m Boolean shares
+ * @param[out] m Boolean shares, may alias x or y
  * @param[in] x Boolean shares
  * @param[in] y Boolean shares
  */
 void mp_crypto_mask_eq_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t x[2], const uint32_t y[2]) {
-	uint32_t v[2];
+	uint32_t r, v[2];
+	uint32_t x0, x1, y0, y1;
 
-	v[0] = x[0] ^ y[0];
-	v[1] = x[1] ^ y[1];
+	x0 = x[0];
+	x1 = x[1];
+	y0 = y[0];
+	y1 = y[1];
+	r = mp_crypto_mask_word(rng);
+	y0 = mp_ct_barrier(y0 ^ r);
+	y1 = mp_ct_barrier(y1 ^ r);
+	v[0] = x0 ^ y0;
+	v[1] = x1 ^ y1;
 	mp_crypto_mask_zero_mask(rng, m, v);
 	mp_crypto_wipe(v, sizeof(v));
 }

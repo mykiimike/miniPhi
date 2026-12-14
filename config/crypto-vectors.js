@@ -629,7 +629,7 @@ function drbg(alg, entropy, nonce, personal, outLen) {
 	const empty = crypto.createHash("blake2s256").update(Buffer.alloc(0)).digest()
 	/* Node's createHash ignores a BLAKE2 key. Python hashlib follows RFC 7693. */
 	const keyed = Buffer.from(execFileSync("python3", ["-c", "import hashlib; print(hashlib.blake2s(b'abc', key=b'key').hexdigest())"], { encoding: "utf8" }).trim(), "hex")
-	summary.push(emit("common/crypto/hash/blake2s/test/vectors_ref.h",
+	summary.push(emit("common/crypto/hash/blake2/test/vectors_ref.h",
 		"RFC 7693 BLAKE2s-256. Unkeyed digests from OpenSSL. Keyed digest from Python hashlib (Node createHash ignores a BLAKE2 key). id 1 empty, id 2 abc, id 3 abc with key key.",
 		"b2", ["msg", "key", "dig"], [
 			{ id: 1, result: 1, msg: Buffer.alloc(0), key: Buffer.alloc(0), dig: empty },
@@ -677,7 +677,9 @@ const wraps = {
 	"sha384.h": "hash/sha384/sha384.h",
 	"sha512.h": "hash/sha512/sha512.h",
 	"shake.h": "hash/shake/shake.h",
-	"blake2s.h": "hash/blake2s/blake2s.h",
+	"blake2s.h": "hash/blake2/blake2s.h",
+	"blake2.h": "hash/blake2/blake2.h",
+	"argon2.h": "kdf/argon2/argon2.h",
 	"hash.h": "hash/hash.h",
 	"hmac.h": "mac/hmac/hmac.h",
 	"poly1305.h": "mac/poly1305/poly1305.h",
@@ -839,8 +841,13 @@ ${runner("mp_crypto_selftest_sha384", "SHA384")}`)
 hashSelf("blake2s", "SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S", "BLAKE2S",
 	`#include <crypto/blake2s.h>
 #include <crypto/selftest.h>
-#include "../../hash/blake2s/blake2s.c"
+#include "../../hash/blake2/blake2s.c"
 #include "../hash/blake2s.c"`, "mp_crypto_selftest_blake2s")
+hashSelf("blake2b", "SUPPORT_COMMON_CRYPTO_HASH_BLAKE2", "BLAKE2B",
+	`#include <crypto/blake2.h>
+#include <crypto/selftest.h>
+#include "../../hash/blake2/blake2b.c"
+#include "../hash/blake2b.c"`, "mp_crypto_selftest_blake2b")
 hashSelf("shake", "SUPPORT_COMMON_CRYPTO_HASH_SHAKE", "SHAKE",
 	`#include <crypto/shake.h>
 #include <crypto/selftest.h>
@@ -1075,7 +1082,7 @@ ${runner("mp_crypto_selftest_rsakem", "RSAKEM")}`)
 const selftests = [
 	"test/aes.c", "test/chacha20.c", "test/xts.c",
 	"test/sha1.c", "test/sha256.c", "test/sha384.c", "test/sha512.c",
-	"test/blake2s.c", "test/shake.c", "test/hmac.c", "test/hkdf.c", "test/poly1305.c",
+	"test/blake2s.c", "test/blake2b.c", "test/shake.c", "test/hmac.c", "test/hkdf.c", "test/argon2.c", "test/poly1305.c",
 	"test/mlkem512.c", "test/mlkem768.c", "test/mlkem1024.c",
 	"test/frodo640shake.c", "test/frodo640aes.c",
 	"test/frodo976shake.c", "test/frodo976aes.c",

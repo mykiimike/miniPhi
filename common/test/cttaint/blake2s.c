@@ -13,7 +13,7 @@
 #include <crypto/blake2s.h>
 #include "harness.h"
 
-#include "../../crypto/hash/blake2s/blake2s.c"
+#include "../../crypto/hash/blake2/blake2s.c"
 
 int main(void) {
 	mp_crypto_blake2s_t ctx;

@@ -27,7 +27,7 @@ const root = path.resolve(here, "..")
 const BOARDS = ["ak-stm32-lkit", "stm32-e407", "rp2350-lcd-147", "xiao-esp32c3", "xiao-esp32c6", "esp32-1"]
 const GROUPS = {
 	base: [],
-	sym: ["CT", "LOCK", "CIPHER", "AES", "CHACHA20", "XTS", "HASH", "BLAKE2S", "SHA1", "SHA256", "SHA384", "SHA512", "SHAKE", "KDF", "HKDF", "MAC", "HMAC", "POLY1305", "MODE", "CBC", "CCM", "CHACHA20_POLY1305", "CTR", "GCM", "RNG", "HMAC_DRBG", "HSM", "FUSE", "SELFTEST"],
+	sym: ["CT", "LOCK", "CIPHER", "AES", "CHACHA20", "XTS", "HASH", "BLAKE2", "SHA1", "SHA256", "SHA384", "SHA512", "SHAKE", "KDF", "HKDF", "ARGON2", "MAC", "HMAC", "POLY1305", "MODE", "CBC", "CCM", "CHACHA20_POLY1305", "CTR", "GCM", "RNG", "HMAC_DRBG", "HSM", "FUSE", "SELFTEST"],
 	classic: ["BN", "SIGN", "ECDSA_P256", "ED25519", "RSA", "KEM", "X25519", "X448", "RSAKEM", "RNG", "HSM", "SELFTEST"],
 	pqkem: ["KEM", "MLKEM", "HQC", "RNG", "HSM", "SELFTEST"],
 	pqsign: ["SIGN", "MLDSA", "LMS", "SLH", "RNG", "HSM", "SELFTEST"],

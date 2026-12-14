@@ -39,7 +39,7 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
-#include "../../hash/blake2s/blake2s.c"
+#include "../../hash/blake2/blake2s.c"
 #include "../hash/blake2s.c"
 int main(void) {
 	if(mp_crypto_selftest_blake2s() != YES) {

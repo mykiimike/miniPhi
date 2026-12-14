@@ -32,10 +32,14 @@
 	/** the largest digest any algorithm writes (SHA-512) */
 	#define MP_CRYPTO_HASH_SIZE_MAX 64
 
+	#if (defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2) || defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S)) && !defined(MP_CRYPTO_BLAKE2B)
+		#define MP_CRYPTO_BLAKE2B 1
+	#endif
+
 	/** the largest block of the algorithms in the build. SHAKE's rate is 168. */
 	#if defined(SUPPORT_COMMON_CRYPTO_HASH_SHAKE)
 		#define MP_CRYPTO_HASH_BLOCK_MAX 168
-	#elif defined(SUPPORT_COMMON_CRYPTO_HASH_SHA384) || defined(SUPPORT_COMMON_CRYPTO_HASH_SHA512)
+	#elif defined(SUPPORT_COMMON_CRYPTO_HASH_SHA384) || defined(SUPPORT_COMMON_CRYPTO_HASH_SHA512) || (defined(MP_CRYPTO_BLAKE2B) && MP_CRYPTO_BLAKE2B)
 		#define MP_CRYPTO_HASH_BLOCK_MAX 128
 	#else
 		#define MP_CRYPTO_HASH_BLOCK_MAX 64
@@ -70,6 +74,9 @@
 		#ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
 			mp_crypto_blake2s_t blake2s;
 		#endif
+		#if MP_CRYPTO_BLAKE2B
+			mp_crypto_blake2b_t blake2b;
+		#endif
 		#ifdef SUPPORT_COMMON_CRYPTO_HASH_SHA1
 			mp_crypto_sha1_t sha1;
 		#endif
@@ -103,7 +110,8 @@
 	void mp_crypto_hash_update(mp_crypto_hash_t *hash, const void *data, unsigned int size);
 	/**
 	 * Writes the digest, at most MP_CRYPTO_HASH_SIZE_MAX bytes, and returns its size.
-	 * 0 when hash was not started. The context is wiped afterwards.
+	 * 0 when hash was not started, the output is invalid, or the operation fails.
+	 * The context is wiped afterwards unless digest is missing or overlaps hash.
 	 */
 	unsigned int mp_crypto_hash_digest(mp_crypto_hash_t *hash, uint8_t *digest);
 	/** wipes the context; for a hash that will not reach mp_crypto_hash_digest() */

@@ -35,7 +35,8 @@
 	 * is carried as two shares that are never combined outside a gadget:
 	 * Boolean x = x[0] ^ x[1], arithmetic x = x[0] + x[1] mod 2^k or mod q.
 	 * Two inputs of one gadget may share randomness: and() refreshes its
-	 * second operand, so a caller does not have to.
+	 * second operand, and add() refreshes one operand before the carry
+	 * chain, so a caller does not have to.
 	 *
 	 * Every protected operation starts one generator with
 	 * mp_crypto_mask_start(), which fails when no entropy is available:
@@ -102,15 +103,34 @@
 	/* Boolean shares, 32 bits. z may alias x or y. */
 	void mp_crypto_mask_refresh(mp_crypto_mask_rng_t *rng, uint32_t x[2]);
 	void mp_crypto_mask_and(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], const uint32_t y[2]);
-	/** z = x + y mod 2^32 on Boolean shares (Kogge-Stone of and gadgets) */
+	/** z = x + y mod 2^32 on Boolean shares (Kogge-Stone). x and y may come from one sharing. */
 	void mp_crypto_mask_add(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], const uint32_t y[2]);
-	/** z = x - y mod 2^32 on Boolean shares */
+	/** z = x - y mod 2^32 on Boolean shares. x and y may come from one sharing. */
 	void mp_crypto_mask_sub(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], const uint32_t y[2]);
 
 	/* Boolean shares, 64 bits */
 	void mp_crypto_mask_refresh64(mp_crypto_mask_rng_t *rng, uint64_t x[2]);
 	void mp_crypto_mask_and64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64_t x[2], const uint64_t y[2]);
+	/** z = x + y mod 2^64. x and y may come from one sharing. */
 	void mp_crypto_mask_add64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64_t x[2], const uint64_t y[2]);
+	/**
+	 * In place, Boolean shares to arithmetic shares mod 2^64 (Goubin).
+	 * x[0] ^ x[1] in, x[0] + x[1] out.
+	 */
+	void mp_crypto_mask_b2a64(mp_crypto_mask_rng_t *rng, uint64_t x[2]);
+	/**
+	 * In place, arithmetic shares mod 2^64 to Boolean shares.
+	 * Each share is refreshed as a Boolean sharing of itself, then one
+	 * mp_crypto_mask_add64. x[0] + x[1] in, x[0] ^ x[1] out.
+	 */
+	void mp_crypto_mask_a2b64(mp_crypto_mask_rng_t *rng, uint64_t x[2]);
+	/**
+	 * z = x * y mod 2^64 on arithmetic shares. DOM order: the cross terms
+	 * are masked with a fresh word and no pair of shares is added back
+	 * into the secret. z must not alias x or y. The 64-bit product uses
+	 * mp_ct_mul, so a variable-time long multiply is not used.
+	 */
+	void mp_crypto_mask_mul_a64(mp_crypto_mask_rng_t *rng, uint64_t z[2], const uint64_t x[2], const uint64_t y[2]);
 
 	/**
 	 * In place, arithmetic mod 2^k to Boolean, through one masked addition.
@@ -165,11 +185,11 @@
 	 * a mask byte. One share of the first word is probed when n is at least 4.
 	 */
 	void mp_crypto_mask_refresh_bytes(mp_crypto_mask_rng_t *rng, uint8_t *a, uint8_t *b, size_t n);
-	/** z = x | y. z may alias x or y. */
+	/** z = x | y. z may alias x or y. x and y may come from one sharing. */
 	void mp_crypto_mask_or(mp_crypto_mask_rng_t *rng, uint32_t z[2], const uint32_t x[2], const uint32_t y[2]);
 	/**
 	 * dst = a when mask is all ones, dst = b when mask is 0.
-	 * dst may alias a, b or mask.
+	 * dst may alias a, b or mask. a and b may come from one sharing.
 	 */
 	void mp_crypto_mask_select(mp_crypto_mask_rng_t *rng, uint32_t dst[2], const uint32_t mask[2], const uint32_t a[2], const uint32_t b[2]);
 	/** Shares of 0 or all ones from the low bit of bit. m may alias bit. */
@@ -177,8 +197,9 @@
 	/** Shares of 0 or all ones from bit 31 of v. */
 	void mp_crypto_mask_msb(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t v[2]);
 	/**
-	 * Shares of all ones when x equals y, else of 0. Same result as
-	 * mp_crypto_mask_zero_mask() on x ^ y, and that is how it is computed.
+	 * Shares of all ones when x equals y, else of 0. x and y may come
+	 * from one sharing. Same result as mp_crypto_mask_zero_mask() on
+	 * x ^ y, after one operand is refreshed.
 	 */
 	void mp_crypto_mask_eq_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t x[2], const uint32_t y[2]);
 	/** Shares of all ones when x is not 0, else of 0. Complement of the zero mask. */

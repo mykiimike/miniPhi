@@ -179,8 +179,8 @@
 	#ifdef SUPPORT_COMMON_CRYPTO_CT
 		#include <crypto/ct.h>
 	#endif
-	#ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
-		#include <crypto/blake2s.h>
+	#if defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2) || defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S)
+		#include <crypto/blake2.h>
 	#endif
 	#ifdef SUPPORT_COMMON_CRYPTO_HASH_SHA1
 		#include <crypto/sha1.h>
@@ -219,6 +219,9 @@
 	#endif
 	#ifdef SUPPORT_COMMON_CRYPTO_KDF
 		#include <crypto/kdf.h>
+	#endif
+	#ifdef SUPPORT_COMMON_CRYPTO_KDF_ARGON2
+		#include <crypto/argon2.h>
 	#endif
 	#ifdef SUPPORT_COMMON_CRYPTO_RNG_HSM
 		#include <crypto/hsm.h>

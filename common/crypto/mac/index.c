@@ -50,6 +50,7 @@ enum {
 	_MP_CRYPTO_MAC_NONE = 0,
 	_MP_CRYPTO_MAC_HMAC,
 	_MP_CRYPTO_MAC_BLAKE2S,
+	_MP_CRYPTO_MAC_BLAKE2B,
 	_MP_CRYPTO_MAC_POLY1305,
 };
 
@@ -72,9 +73,9 @@ static const char *_mp_crypto_mac_after(const char *name, const char *prefix) {
  * @brief Start a MAC
  *
  * @param[in] mac Context, owned by the caller
- * @param[in] name "HMAC-" and a hash of the build, or "BLAKE2S"; any case
+ * @param[in] name "HMAC-" and a hash of the build, "BLAKE2S", "BLAKE2B"; any case
  * @param[in] key Key bytes
- * @param[in] keylen Key length; BLAKE2s takes at most MP_CRYPTO_BLAKE2S_KEY
+ * @param[in] keylen Key length; BLAKE2s takes at most 32, BLAKE2b at most 64
  * @return FALSE when the build does not carry name, the key does not fit,
  * or the masked MAC cannot start (no mask entropy under MP_CRYPTO_SCA)
  */
@@ -106,6 +107,16 @@ mp_ret_t mp_crypto_mac_init(mp_crypto_mac_t *mac, const char *name, const void *
 		return(TRUE);
 	}
 #endif
+#if MP_CRYPTO_BLAKE2B
+	rest = _mp_crypto_mac_after(name, "BLAKE2B");
+	/* Native keyed BLAKE2b-512, masked by the primitive under MP_CRYPTO_SCA. */
+	if(rest && !*rest && keylen > 0 && keylen <= MP_CRYPTO_BLAKE2B_KEY
+		&& mp_crypto_blake2b_init_key(&mac->ctx.blake2b, key, keylen, MP_CRYPTO_BLAKE2B_SIZE) == TRUE) {
+		mac->kind = _MP_CRYPTO_MAC_BLAKE2B;
+		mac->size = MP_CRYPTO_BLAKE2B_SIZE;
+		return(TRUE);
+	}
+#endif
 
 #ifdef SUPPORT_COMMON_CRYPTO_MAC_POLY1305
 	rest = _mp_crypto_mac_after(name, "POLY1305");
@@ -116,6 +127,7 @@ mp_ret_t mp_crypto_mac_init(mp_crypto_mac_t *mac, const char *name, const void *
 	}
 #endif
 
+
 	(void)rest;
 	memset(mac, 0, sizeof(*mac));
 	return(FALSE);
@@ -124,7 +136,8 @@ mp_ret_t mp_crypto_mac_init(mp_crypto_mac_t *mac, const char *name, const void *
 /**
  * @brief MAC more bytes
  *
- * Does nothing on a MAC that is not started.
+ * Does nothing on a MAC that is not started. A rejected BLAKE2 update
+ * invalidates the MAC: final must not authenticate an accepted prefix.
  *
  * @param[in] mac Context
  * @param[in] data Bytes
@@ -139,7 +152,14 @@ void mp_crypto_mac_update(mp_crypto_mac_t *mac, const void *data, unsigned int s
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
 		case _MP_CRYPTO_MAC_BLAKE2S:
-			mp_crypto_blake2s_update(&mac->ctx.blake2s, data, size);
+			if(mp_crypto_blake2s_update(&mac->ctx.blake2s, data, size) != TRUE)
+				mp_crypto_wipe(mac, sizeof(*mac));
+			break;
+#endif
+#if MP_CRYPTO_BLAKE2B
+		case _MP_CRYPTO_MAC_BLAKE2B:
+			if(mp_crypto_blake2b_update(&mac->ctx.blake2b, data, size) != TRUE)
+				mp_crypto_wipe(mac, sizeof(*mac));
 			break;
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_MAC_POLY1305
@@ -157,15 +177,24 @@ void mp_crypto_mac_update(mp_crypto_mac_t *mac, const void *data, unsigned int s
 /**
  * @brief End a MAC
  *
- * The context is wiped afterwards.
+ * The context is wiped afterwards, except when the output is invalid.
  *
  * @param[in] mac Context
  * @param[out] tag At least MP_CRYPTO_MAC_SIZE_MAX bytes, or mp_crypto_mac_size()
- * @return Bytes written, 0 when mac was not started or a masked step
- * failed; the tag is then not written
+ * @return Bytes written, 0 when mac was not started, tag is missing or
+ * overlaps mac, or the operation failed; the tag is then not written
  */
 unsigned int mp_crypto_mac_final(mp_crypto_mac_t *mac, uint8_t *tag) {
-	unsigned int size = mac->size;
+	unsigned int size;
+	uintptr_t m, t;
+
+	if(!mac || !tag)
+		return(0);
+	size = mac->size;
+	m = (uintptr_t)mac;
+	t = (uintptr_t)tag;
+	if(t < m ? m - t < size : t - m < sizeof(*mac))
+		return(0);
 
 	switch(mac->kind) {
 #ifdef SUPPORT_COMMON_CRYPTO_MAC_HMAC
@@ -176,6 +205,12 @@ unsigned int mp_crypto_mac_final(mp_crypto_mac_t *mac, uint8_t *tag) {
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
 		case _MP_CRYPTO_MAC_BLAKE2S:
 			if(mp_crypto_blake2s_final(&mac->ctx.blake2s, tag) != TRUE)
+				size = 0;
+			break;
+#endif
+#if MP_CRYPTO_BLAKE2B
+		case _MP_CRYPTO_MAC_BLAKE2B:
+			if(mp_crypto_blake2b_final(&mac->ctx.blake2b, tag) != TRUE)
 				size = 0;
 			break;
 #endif
@@ -201,7 +236,7 @@ unsigned int mp_crypto_mac_final(mp_crypto_mac_t *mac, uint8_t *tag) {
  * @param[in] mac Context
  */
 void mp_crypto_mac_free(mp_crypto_mac_t *mac) {
-	memset(mac, 0, sizeof(*mac));
+	mp_crypto_wipe(mac, sizeof(*mac));
 }
 
 /**

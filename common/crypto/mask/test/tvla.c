@@ -145,6 +145,24 @@ static void op_add(int fixed, void *ctx) {
 	mp_crypto_wipe(z, sizeof(z));
 }
 
+/* Same mask on x and y. Fixed class is 0 + all-ones, weight 32. */
+static void op_add_corr(int fixed, void *ctx) {
+	uint32_t a[2], b[2], z[2];
+	uint32_t va = fixed ? 0u : rnd32();
+	uint32_t vb = fixed ? 0xFFFFFFFFu : rnd32();
+	uint32_t m = mp_crypto_mask_word(&gen);
+
+	(void)ctx;
+	a[1] = m;
+	b[1] = m;
+	a[0] = va ^ m;
+	b[0] = vb ^ m;
+	mp_crypto_mask_add(&gen, z, a, b);
+	mp_crypto_wipe(a, sizeof(a));
+	mp_crypto_wipe(b, sizeof(b));
+	mp_crypto_wipe(z, sizeof(z));
+}
+
 static void op_sub(int fixed, void *ctx) {
 	uint32_t a[2], b[2], z[2];
 	uint32_t va = secret32(fixed);
@@ -491,6 +509,7 @@ int main(void) {
 	rc |= run("control-share", op_share, NULL, 0);
 	rc |= run("and", op_and, NULL, 0);
 	rc |= run("add", op_add, NULL, 0);
+	rc |= run("add-corr", op_add_corr, NULL, 0);
 	rc |= run("sub", op_sub, NULL, 0);
 	rc |= run("and64", op_and64, NULL, 0);
 	rc |= run("add64", op_add64, NULL, 0);

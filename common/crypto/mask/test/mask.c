@@ -292,6 +292,180 @@ int main(void) {
 		}
 		mp_crypto_mask_refresh_bytes(&rng, s0, s1, 0);
 	}
+	/* Both operands carry one mask, including a value combined with itself
+	 * and an output that aliases an input. */
+	for(i = 0; i < 4000; i++) {
+		uint32_t msk, sx, sy, sel, sm[2], got;
+		uint64_t m64, wx, wy;
+
+		sx = mp_crypto_mask_word(&rng);
+		sy = (i & 7u) == 0u ? sx : mp_crypto_mask_word(&rng);
+		msk = mp_crypto_mask_word(&rng);
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_add(&rng, z, a, b);
+		if((z[0] ^ z[1]) != (uint32_t)(sx + sy))
+			return(fail("add same mask"));
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_add(&rng, a, a, b);
+		if((a[0] ^ a[1]) != (uint32_t)(sx + sy))
+			return(fail("add alias x"));
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_add(&rng, b, a, b);
+		if((b[0] ^ b[1]) != (uint32_t)(sx + sy))
+			return(fail("add alias y"));
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		mp_crypto_mask_add(&rng, a, a, a);
+		if((a[0] ^ a[1]) != (uint32_t)(sx + sx))
+			return(fail("add alias xy"));
+
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_sub(&rng, z, a, b);
+		if((z[0] ^ z[1]) != (uint32_t)(sx - sy))
+			return(fail("sub same mask"));
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_sub(&rng, a, a, b);
+		if((a[0] ^ a[1]) != (uint32_t)(sx - sy))
+			return(fail("sub alias x"));
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_sub(&rng, b, a, b);
+		if((b[0] ^ b[1]) != (uint32_t)(sx - sy))
+			return(fail("sub alias y"));
+
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_or(&rng, z, a, b);
+		if((z[0] ^ z[1]) != (sx | sy))
+			return(fail("or same mask"));
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_or(&rng, a, a, b);
+		if((a[0] ^ a[1]) != (sx | sy))
+			return(fail("or alias x"));
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_or(&rng, b, a, b);
+		if((b[0] ^ b[1]) != (sx | sy))
+			return(fail("or alias y"));
+
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		got = (sx == sy) ? 0xFFFFFFFFu : 0u;
+		mp_crypto_mask_eq_mask(&rng, z, a, b);
+		if((z[0] ^ z[1]) != got)
+			return(fail("eq same mask"));
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		mp_crypto_mask_eq_mask(&rng, a, a, b);
+		if((a[0] ^ a[1]) != got)
+			return(fail("eq alias x"));
+
+		sel = (i & 1u) ? 0xFFFFFFFFu : 0u;
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		sm[0] = sel ^ msk;
+		sm[1] = msk;
+		mp_crypto_mask_select(&rng, z, sm, a, b);
+		if((z[0] ^ z[1]) != (sel ? sx : sy))
+			return(fail("select same mask"));
+		a[0] = sx ^ msk;
+		a[1] = msk;
+		b[0] = sy ^ msk;
+		b[1] = msk;
+		sm[0] = sel ^ msk;
+		sm[1] = msk;
+		mp_crypto_mask_select(&rng, a, sm, a, b);
+		if((a[0] ^ a[1]) != (sel ? sx : sy))
+			return(fail("select alias a"));
+
+		wx = ((uint64_t)mp_crypto_mask_word(&rng) << 32) | mp_crypto_mask_word(&rng);
+		wy = (i & 7u) == 1u ? wx : (((uint64_t)mp_crypto_mask_word(&rng) << 32) | mp_crypto_mask_word(&rng));
+		m64 = ((uint64_t)mp_crypto_mask_word(&rng) << 32) | mp_crypto_mask_word(&rng);
+		a64[0] = wx ^ m64;
+		a64[1] = m64;
+		b64[0] = wy ^ m64;
+		b64[1] = m64;
+		mp_crypto_mask_add64(&rng, z64, a64, b64);
+		if((z64[0] ^ z64[1]) != (uint64_t)(wx + wy))
+			return(fail("add64 same mask"));
+		a64[0] = wx ^ m64;
+		a64[1] = m64;
+		b64[0] = wy ^ m64;
+		b64[1] = m64;
+		mp_crypto_mask_add64(&rng, a64, a64, b64);
+		if((a64[0] ^ a64[1]) != (uint64_t)(wx + wy))
+			return(fail("add64 alias x"));
+		a64[0] = wx ^ m64;
+		a64[1] = m64;
+		b64[0] = wy ^ m64;
+		b64[1] = m64;
+		mp_crypto_mask_add64(&rng, b64, a64, b64);
+		if((b64[0] ^ b64[1]) != (uint64_t)(wx + wy))
+			return(fail("add64 alias y"));
+		a64[0] = wx ^ m64;
+		a64[1] = m64;
+		mp_crypto_mask_add64(&rng, a64, a64, a64);
+		if((a64[0] ^ a64[1]) != (uint64_t)(wx + wx))
+			return(fail("add64 alias xy"));
+	}
+	for(i = 0; i < 4000; i++) {
+		uint64_t r, s, prod;
+
+		wa = ((uint64_t)mp_crypto_mask_word(&rng) << 32) | mp_crypto_mask_word(&rng);
+		wb = ((uint64_t)mp_crypto_mask_word(&rng) << 32) | mp_crypto_mask_word(&rng);
+		r = ((uint64_t)mp_crypto_mask_word(&rng) << 32) | mp_crypto_mask_word(&rng);
+		a64[0] = wa ^ r;
+		a64[1] = r;
+		mp_crypto_mask_b2a64(&rng, a64);
+		if(a64[0] + a64[1] != wa)
+			return(fail("b2a64"));
+		s = ((uint64_t)mp_crypto_mask_word(&rng) << 32) | mp_crypto_mask_word(&rng);
+		a64[0] = s;
+		a64[1] = wa - s;
+		mp_crypto_mask_a2b64(&rng, a64);
+		if((a64[0] ^ a64[1]) != wa)
+			return(fail("a2b64"));
+		r = ((uint64_t)mp_crypto_mask_word(&rng) << 32) | mp_crypto_mask_word(&rng);
+		s = ((uint64_t)mp_crypto_mask_word(&rng) << 32) | mp_crypto_mask_word(&rng);
+		a64[0] = r;
+		a64[1] = wa - r;
+		b64[0] = s;
+		b64[1] = wb - s;
+		mp_crypto_mask_mul_a64(&rng, z64, a64, b64);
+		prod = wa * wb;
+		if(z64[0] + z64[1] != prod)
+			return(fail("mul_a64"));
+	}
 	mp_crypto_mask_stop(&rng);
 
 	test_mask_entropy_fail = 1;
