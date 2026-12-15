@@ -157,8 +157,10 @@ unsigned char mp_spi_xfer(mp_spi_bus_t *bus, unsigned char byte) {
 
 	if(!bus || !bus->sclk || !bus->mosi)
 		return(0);
-	if(bus->fast == YES && mp_spi_bus_hw_tx(bus, &byte, 1))
+	if(bus->fast == YES) {
+		(void)mp_spi_bus_hw_tx(bus, &byte, 1);
 		return(0);
+	}
 	for(bit = 7; bit >= 0; bit--) {
 		if((byte >> bit) & 1)
 			mp_gpio_set(bus->mosi);
@@ -184,8 +186,8 @@ int mp_spi_tx(mp_spi_bus_t *bus, const unsigned char *data, int len) {
 
 	if(!bus || !bus->sclk || !bus->mosi || len < 0 || (len > 0 && !data))
 		return(0);
-	if(bus->fast == YES && mp_spi_bus_hw_tx(bus, data, len))
-		return(1);
+	if(bus->fast == YES)
+		return(mp_spi_bus_hw_tx(bus, data, len) ? 1 : 0);
 	for(index = 0; index < len; index++)
 		mp_spi_write_byte(bus, data[index]);
 	return(1);

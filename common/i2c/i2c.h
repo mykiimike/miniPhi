@@ -30,7 +30,8 @@
 	 * A synchronous 100 kHz I2C master on two open-drain GPIO pins. One bus
 	 * owns SDA and SCL and serves every device on the same pair of pins; the
 	 * kernel is cooperative, so a flush and a read never overlap mid-byte. A
-	 * driver that needs the bus opens it once and shares the handle.
+	 * driver that needs the bus opens it once and shares the handle. When the
+	 * arch implements mp_i2c_bus_hw_open for those pins, open uses that master.
 	 * @{
 	 */
 
@@ -44,6 +45,8 @@
 		unsigned long half_us;
 		/** 7-bit slave address of the current transfer */
 		unsigned char address;
+		/** YES once the arch handed the pins to a hardware master */
+		mp_bool_t fast;
 	};
 
 	/** Claim SDA and SCL. half_us 0 defaults to 5. Returns 1 on success. */
@@ -59,6 +62,17 @@
 	int mp_i2c_write_reg(mp_i2c_bus_t *bus, unsigned char address, unsigned char reg, const unsigned char *data, int len);
 	/** start, addr+W, reg, restart, addr+R, read len, stop. NAK the last byte. */
 	int mp_i2c_read_reg(mp_i2c_bus_t *bus, unsigned char address, unsigned char reg, unsigned char *buf, int len);
+
+	/**
+	 * Arch side of a hardware master. The weak defaults keep every bus on GPIO.
+	 * hw_open returns NO when this pair of pins stays on the bit-bang.
+	 */
+	mp_bool_t mp_i2c_bus_hw_open(mp_i2c_bus_t *bus);
+	void mp_i2c_bus_hw_setup(mp_i2c_bus_t *bus);
+	int mp_i2c_bus_hw_tx(mp_i2c_bus_t *bus, unsigned char address, const unsigned char *data, int len);
+	int mp_i2c_bus_hw_write_reg(mp_i2c_bus_t *bus, unsigned char address, unsigned char reg, const unsigned char *data, int len);
+	int mp_i2c_bus_hw_read_reg(mp_i2c_bus_t *bus, unsigned char address, unsigned char reg, unsigned char *buf, int len);
+	void mp_i2c_bus_hw_close(mp_i2c_bus_t *bus);
 
 	/** @} */
 

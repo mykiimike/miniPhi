@@ -117,12 +117,56 @@ mp_ret_t mp_i2c_open(mp_kernel_t *kernel, mp_i2c_bus_t *bus, mp_options_t *optio
 	_mp_i2c_line(bus->sda, 1);
 	_mp_i2c_line(bus->scl, 1);
 	(void)who;
+	if(mp_i2c_bus_hw_open(bus) == YES)
+		bus->fast = YES;
 	return(TRUE);
+}
+
+mp_bool_t __attribute__((weak)) mp_i2c_bus_hw_open(mp_i2c_bus_t *bus) {
+	(void)bus;
+	return(NO);
+}
+
+void __attribute__((weak)) mp_i2c_bus_hw_setup(mp_i2c_bus_t *bus) {
+	(void)bus;
+}
+
+int __attribute__((weak)) mp_i2c_bus_hw_tx(mp_i2c_bus_t *bus, unsigned char address, const unsigned char *data, int len) {
+	(void)bus;
+	(void)address;
+	(void)data;
+	(void)len;
+	return(0);
+}
+
+int __attribute__((weak)) mp_i2c_bus_hw_write_reg(mp_i2c_bus_t *bus, unsigned char address, unsigned char reg, const unsigned char *data, int len) {
+	(void)bus;
+	(void)address;
+	(void)reg;
+	(void)data;
+	(void)len;
+	return(0);
+}
+
+int __attribute__((weak)) mp_i2c_bus_hw_read_reg(mp_i2c_bus_t *bus, unsigned char address, unsigned char reg, unsigned char *buf, int len) {
+	(void)bus;
+	(void)address;
+	(void)reg;
+	(void)buf;
+	(void)len;
+	return(0);
+}
+
+void __attribute__((weak)) mp_i2c_bus_hw_close(mp_i2c_bus_t *bus) {
+	(void)bus;
 }
 
 void mp_i2c_close(mp_i2c_bus_t *bus) {
 	if(!bus || !bus->kernel)
 		return;
+	if(bus->fast == YES)
+		mp_i2c_bus_hw_close(bus);
+	bus->fast = NO;
 	if(bus->sda) {
 		mp_gpio_release(bus->sda);
 		bus->sda = NULL;
@@ -135,13 +179,19 @@ void mp_i2c_close(mp_i2c_bus_t *bus) {
 }
 
 void mp_i2c_setup(mp_i2c_bus_t *bus, unsigned long half_us) {
+	if(!bus)
+		return;
 	if(half_us)
 		bus->half_us = half_us;
+	if(bus->fast == YES)
+		mp_i2c_bus_hw_setup(bus);
 }
 
 int mp_i2c_tx(mp_i2c_bus_t *bus, unsigned char address, const unsigned char *data, int len) {
 	int index;
 
+	if(bus && bus->fast == YES)
+		return(mp_i2c_bus_hw_tx(bus, address, data, len));
 	_mp_i2c_start(bus);
 	if(!_mp_i2c_put(bus, (unsigned char)(address << 1))) {
 		_mp_i2c_stop(bus);
@@ -158,6 +208,8 @@ int mp_i2c_tx(mp_i2c_bus_t *bus, unsigned char address, const unsigned char *dat
 }
 
 int mp_i2c_write_reg(mp_i2c_bus_t *bus, unsigned char address, unsigned char reg, const unsigned char *data, int len) {
+	if(bus && bus->fast == YES)
+		return(mp_i2c_bus_hw_write_reg(bus, address, reg, data, len));
 	_mp_i2c_start(bus);
 	if(!_mp_i2c_put(bus, (unsigned char)(address << 1)) || !_mp_i2c_put(bus, reg)) {
 		_mp_i2c_stop(bus);
@@ -178,6 +230,8 @@ int mp_i2c_read_reg(mp_i2c_bus_t *bus, unsigned char address, unsigned char reg,
 
 	if(len <= 0)
 		return(0);
+	if(bus && bus->fast == YES)
+		return(mp_i2c_bus_hw_read_reg(bus, address, reg, buf, len));
 	_mp_i2c_start(bus);
 	if(!_mp_i2c_put(bus, (unsigned char)(address << 1)) || !_mp_i2c_put(bus, reg)) {
 		_mp_i2c_stop(bus);

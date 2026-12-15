@@ -5,7 +5,7 @@ export const phi = {
 	name: "esp32",
 	vendor: "Espressif",
 	label: "Espressif ESP32",
-	description: "Espressif ESP32 microcontrollers. The C6 series is the HP RV32IMAC core. The C3 series is the RV32IMC core. The S3 series is the Xtensa LX7. Those three bring up GPIO, a 1 kHz SYSTIMER tick, and the USB Serial/JTAG console the ROM already enumerated. The classic series is the original ESP32, Xtensa LX6, two cores, on the 40 MHz crystal: GPIO, a 1 kHz TIMG tick, a UART0 console, and SPI2. Wi-Fi and BLE are not in this port.",
+	description: "Espressif ESP32 microcontrollers. The C6 series is the HP RV32IMAC core. The C3 series is the RV32IMC core. The S3 series is the Xtensa LX7. Those three bring up GPIO, a 1 kHz SYSTIMER tick, and the USB Serial/JTAG console the ROM already enumerated. The C6 also takes SPI2 and I2C0 as hardware masters. The classic series is the original ESP32, Xtensa LX6, two cores, on the 40 MHz crystal: GPIO, a 1 kHz TIMG tick, a UART0 console, and SPI2. Wi-Fi and BLE are not in this port.",
 	define: "__ESP32__",
 	headers: [
 		"include/clock.h",
