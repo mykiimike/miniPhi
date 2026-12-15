@@ -659,6 +659,15 @@ static void _mp_clock_sleep(unsigned long idle) {
 	SysTick->LOAD = counts - 1;
 }
 
+#ifdef MP_ARCH_CYCLE_COUNTER
+mp_ret_t mp_clock_cycle(uint32_t *out) {
+	if(!out || !(DWT->CTRL & DWT_CTRL_CYCCNTENA))
+		return(FALSE);
+	*out = DWT->CYCCNT;
+	return(TRUE);
+}
+#endif
+
 mp_ret_t mp_clock_init(mp_kernel_t *kernel) {
 	unsigned long hz = RP2350_XOSC_HZ;
 

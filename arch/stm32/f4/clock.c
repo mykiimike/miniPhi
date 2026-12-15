@@ -614,6 +614,15 @@ void mp_clock_delay(int delay) {
 			seen++;
 }
 
+#ifdef MP_ARCH_CYCLE_COUNTER
+mp_ret_t mp_clock_cycle(uint32_t *out) {
+	if(!out || !(DWT->CTRL & DWT_CTRL_CYCCNTENA))
+		return(FALSE);
+	*out = DWT->CYCCNT;
+	return(TRUE);
+}
+#endif
+
 void mp_clock_nanoDelay(unsigned long delay) {
 	uint32_t cycles = (uint32_t)(((uint64_t)delay * (__sysclk / 1000000UL) + 999) / 1000);
 	uint32_t start = DWT->CYCCNT;

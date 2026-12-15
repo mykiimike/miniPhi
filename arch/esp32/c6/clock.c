@@ -121,13 +121,44 @@ static volatile unsigned long _ticks;
 static unsigned long _hz;
 static mp_kernel_t *_kernel;
 
-static unsigned long long _now(void) {
-	c6_write(_UNIT0_OP, 1UL << 29);
-	c6_write(_UNIT0_OP, 1UL << 30);
-	while((c6_read(_UNIT0_OP) & (1UL << 29)) == 0)
-		;
-	return(((unsigned long long)c6_read(_VALUE_HI) << 32) | c6_read(_VALUE_LO));
+static mp_bool_t _now(unsigned long long *out) {
+	unsigned long tries;
+	mp_bool_t ok = NO;
+
+	if(!out)
+		return(FALSE);
+	/* One HP core: keep the latch and the high/low reads in one interrupt-
+	 * free sequence so a preemption cannot mix two counter generations.
+	 * Bound every poll and fail closed when no valid snapshot arrives. */
+	MP_INTERRUPT_SAFE_BEGIN
+	for(tries = 0; tries < 8; tries++) {
+		unsigned long spin = 10000;
+
+		c6_write(_UNIT0_OP, 1UL << 29);
+		c6_write(_UNIT0_OP, 1UL << 30);
+		while((c6_read(_UNIT0_OP) & (1UL << 29)) == 0 && spin)
+			spin--;
+		if(spin) {
+			ok = YES;
+			break;
+		}
+	}
+	if(ok == YES)
+		*out = ((unsigned long long)c6_read(_VALUE_HI) << 32) | c6_read(_VALUE_LO);
+	MP_INTERRUPT_SAFE_END
+	return(ok);
 }
+
+#ifdef MP_ARCH_CYCLE_COUNTER
+mp_ret_t mp_clock_cycle(uint32_t *out) {
+	unsigned long long now;
+
+	if(!out || _now(&now) == FALSE)
+		return(FALSE);
+	*out = (uint32_t)now;
+	return(TRUE);
+}
+#endif
 
 static void _tick(void *user) {
 	(void)user;
@@ -169,7 +200,7 @@ static void _cpu(unsigned long hz) {
 }
 
 mp_ret_t mp_clock_init(mp_kernel_t *kernel) {
-	unsigned long long target;
+	unsigned long long target, now;
 	unsigned long period = C6_SYSTIMER_HZ / C6_TICK_HZ;
 
 	_kernel = kernel;
@@ -181,7 +212,9 @@ mp_ret_t mp_clock_init(mp_kernel_t *kernel) {
 	c6_set(C6_PCR + 0x58UL, 1UL << 22);
 	c6_set(_CONF, (1UL << 31) | (1UL << 30));
 
-	target = _now() + period;
+	if(_now(&now) == FALSE)
+		return(FALSE);
+	target = now + period;
 	c6_write(_TARGET0_LO, (unsigned long)target);
 	c6_write(_TARGET0_HI, (unsigned long)(target >> 32));
 	c6_write(_TARGET0_CONF, period | (1UL << 30));
@@ -222,7 +255,11 @@ unsigned long mp_clock_get_speed(void) {
 }
 
 unsigned long mp_clock_us(void) {
-	return((unsigned long)(_now() / (C6_SYSTIMER_HZ / 1000000UL)));
+	unsigned long long now;
+
+	if(_now(&now) == FALSE)
+		return(0);
+	return((unsigned long)(now / (C6_SYSTIMER_HZ / 1000000UL)));
 }
 
 unsigned long mp_clock_level_hz(mp_power_level_t level) {

@@ -240,6 +240,14 @@ static void __attribute__((used)) _mp_cpu1_main(void) {
 	SCB->VTOR = _mp_cpu_vtor;
 	SCB->AIRCR = (0x05FAUL << 16) | (3UL << 8);
 
+#ifdef MP_CRYPTO_RNG_JITTER
+	/* CYCCNT is per core: core 0 enables it in mp_clock_init(). */
+	DWT_LAR = DWT_LAR_UNLOCK;
+	DEMCR |= DEMCR_TRCENA;
+	DWT->CYCCNT = 0;
+	DWT->CTRL |= DWT_CTRL_CYCCNTENA;
+#endif
+
 	_mp_cpu_fifo_irq();
 #if MP_TASK_SCHEDULER == MP_TASK_SCHED_PREEMPT
 	/* the scheduler line, under every interrupt like core 0's */

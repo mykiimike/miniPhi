@@ -28,4 +28,7 @@
 
 	#include "rp2350.h"
 
+	/* DWT CYCCNT backs mp_clock_cycle(); core 1 enables it when jitter is enabled. */
+	#define MP_ARCH_CYCLE_COUNTER
+
 #endif

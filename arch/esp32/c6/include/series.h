@@ -28,6 +28,9 @@
 	 * Boot leaves the radio stopped.
 	 */
 
+	/* SYSTIMER unit 0 provides the raw clock used by mp_clock_cycle(). */
+	#define MP_ARCH_CYCLE_COUNTER
+
 	#define MP_ARCH_RF_PARAM    0x1a8
 	#define MP_ARCH_RF_CAL      440
 	#define MP_ARCH_RF_UP       0x25

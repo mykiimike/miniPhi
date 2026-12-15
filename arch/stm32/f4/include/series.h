@@ -80,6 +80,7 @@
 	#define SCB_AIRCR_RESET        (0x05FAUL << 16 | 1UL << 2)
 	#define DEMCR_TRCENA           (1UL << 24)
 	#define DWT_CTRL_CYCCNTENA     (1UL << 0)
+	#define MP_ARCH_CYCLE_COUNTER
 
 	#define NVIC_PRIO_BITS 4
 
