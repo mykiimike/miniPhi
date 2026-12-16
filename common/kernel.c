@@ -58,7 +58,10 @@ void mp_kernel_init(mp_kernel_t *kernel, mp_kernel_onBoot_t onBoot, void *user) 
 	kernel->onBoot = onBoot;
 	kernel->onBootUser = user;
 
-	/* devices, then drivers, before the arch registers the CPU */
+	/* media, then devices, before the arch publishes the radio */
+#ifdef SUPPORT_COMMON_PHY
+	mp_phy_init(kernel);
+#endif
 #ifdef SUPPORT_COMMON_DEVICE
 	mp_device_init(kernel);
 #endif
@@ -86,7 +89,10 @@ void mp_kernel_init(mp_kernel_t *kernel, mp_kernel_onBoot_t onBoot, void *user) 
 	mp_list_init(&kernel->inputs);
 #endif
 
-	/* initialize tasks */
+	/* the system process exists before any task can attach to it */
+#ifdef SUPPORT_COMMON_PROCESS
+	mp_process_boot(kernel);
+#endif
 	mp_task_init(kernel, &kernel->tasks);
 
 	/* the board names its glass; the module registers the touch */
@@ -162,8 +168,11 @@ void mp_kernel_fini(mp_kernel_t *kernel) {
 	mp_device_fini(kernel);
 #endif
 
-	/* initialize tasks */
+	/* Retire callbacks before releasing their process storage. */
 	mp_task_fini(&kernel->tasks);
+#ifdef SUPPORT_COMMON_PROCESS
+	mp_process_shutdown(kernel);
+#endif
 
 	/* terminate the machine */
 	mp_machine_fini(kernel);

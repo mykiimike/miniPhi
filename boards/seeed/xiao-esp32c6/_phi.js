@@ -17,7 +17,6 @@ export const phi = {
 	sources: ["button.c", "dial.c"],
 	headers: ["dial.h"],
 	requires: ["esp-usb-jtag"],
-	defines: ["MP_ARCH_RF_TEST"],
 	modules: [
 		"SERIAL", "DEVICE", "BUTTON",
 	],

@@ -25,14 +25,15 @@
 
 @ingroup mpArchESP32
 
-One MP_DEVICE_PHY for the on-chip radio. Registering it does not power
+One radio medium for the on-chip PHY. Publishing it does not power
 the modem. open does. tune accepts a 20 MHz channel only: the 2 MHz
 filter path is not written. hold is the contract's lock on this face.
+The device registry does not list this medium.
 
 @{
 */
 
-#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_DEVICE)
+#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_PHY)
 
 #include "rf_priv.h"
 
@@ -43,34 +44,32 @@ filter path is not written. hold is the contract's lock on this face.
 
 static struct {
 	mp_kernel_t *kernel;
-	mp_device_driver_t binding;
-	mp_device_registry_t device;
-	mp_device_phy_t face;
+	mp_phy_t face;
 	mp_bool_t live;
 } _phy;
 
-static mp_ret_t _open(mp_device_phy_t *phy) {
+static mp_ret_t _open(mp_phy_t *phy) {
 	(void)phy;
 	return(mp_arch_rf_open(_phy.kernel));
 }
 
-static void _close(mp_device_phy_t *phy) {
+static void _close(mp_phy_t *phy) {
 	(void)phy;
 	mp_arch_rf_close();
 }
 
-static mp_bool_t _ready(mp_device_phy_t *phy) {
+static mp_bool_t _ready(mp_phy_t *phy) {
 	(void)phy;
 	return(mp_arch_rf_ready() == TRUE ? YES : NO);
 }
 
 /** The contract owns the lock. This hook has nothing to program yet. */
-static mp_ret_t _hold(mp_device_phy_t *phy) {
+static mp_ret_t _hold(mp_phy_t *phy) {
 	(void)phy;
 	return(TRUE);
 }
 
-static void _release(mp_device_phy_t *phy) {
+static void _release(mp_phy_t *phy) {
 	(void)phy;
 }
 
@@ -78,7 +77,7 @@ static void _release(mp_device_phy_t *phy) {
  * Program one 20 MHz carrier. Any other width is refused.
  * hz is a whole megahertz so phy_chan_set can take it as a frequency.
  */
-static mp_ret_t _tune(mp_device_phy_t *phy, unsigned long hz, unsigned long width) {
+static mp_ret_t _tune(mp_phy_t *phy, unsigned long hz, unsigned long width) {
 	(void)phy;
 	if(width != _WIDTH)
 		return(FALSE);
@@ -88,20 +87,10 @@ static mp_ret_t _tune(mp_device_phy_t *phy, unsigned long hz, unsigned long widt
 	return(TRUE);
 }
 
-static const mp_device_driver_ops_t _ops = {
-	"arch/c6/rf", "ESP32-C6 radio", "1.0.0",
-	(unsigned int)(1u << MP_DEVICE_PHY),
-	NULL, NULL, NULL, NULL, NULL
-};
-
 void mp_c6_phy(mp_kernel_t *kernel) {
-	const char *serial;
-
 	memset(&_phy, 0, sizeof(_phy));
 	_phy.kernel = kernel;
-	if(mp_device_driver_register(kernel, &_phy.binding, &_ops, &_phy, NULL) == FALSE)
-		return;
-	_phy.face.kind = MP_DEVICE_PHY_RADIO;
+	_phy.face.kind = MP_PHY_RADIO;
 	_phy.face.open = _open;
 	_phy.face.close = _close;
 	_phy.face.ready = _ready;
@@ -113,18 +102,12 @@ void mp_c6_phy(mp_kernel_t *kernel) {
 	_phy.face.width_min = _WIDTH;
 	_phy.face.width_max = _WIDTH;
 	_phy.face.user = &_phy;
-	serial = mp_machine_serial();
-	if(!serial || !serial[0])
-		serial = "c6";
-	if(!mp_device_registry_register(&_phy.binding, &_phy.device, MP_DEVICE_PHY, 0, &_phy.face, "esp32c6", serial, NULL)) {
-		mp_device_driver_unregister(kernel, &_phy.binding);
+	if(mp_phy_add(&_phy.face) != TRUE)
 		return;
-	}
-	_phy.device.label = "radio";
 	_phy.live = YES;
 }
 
-mp_device_phy_t *mp_c6_phy_face(void) {
+mp_phy_t *mp_c6_phy_face(void) {
 	if(_phy.live != YES)
 		return(NULL);
 	return(&_phy.face);
@@ -150,11 +133,9 @@ int mp_c6_rf_rssi(void) {
 }
 
 void mp_c6_phy_fini(mp_kernel_t *kernel) {
+	(void)kernel;
 	_phy.live = NO;
-	if(_phy.face.opened == YES)
-		mp_device_phy_close(&_phy.face);
-	mp_device_registry_unregister(&_phy.device);
-	mp_device_driver_unregister(kernel, &_phy.binding);
+	mp_phy_del(&_phy.face);
 }
 
 #else

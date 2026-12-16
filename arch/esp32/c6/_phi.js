@@ -16,7 +16,7 @@ export const phi = {
 	vendor: "Espressif",
 	label: "ESP32-C6",
 	tested: true,
-	description: "The PLL stays up so the USB console does not drop. SHA-1, SHA-256, AES-128 and AES-256 run on the accelerators. The HSM refuses the LP RNG: boot leaves the radio stopped, and this port has no SAR ADC entropy sequence, so the data register is not a source. A fuse slot is checked before HMAC upstream, RSA_DS or XTS uses it. The radio is the ESP32_RF accelerator; calibration lives in this series, and this series owns the modem clock sequence. Boot leaves the radio stopped. mac.c keeps that PHY face and leaves the MAC block off until it is brought up. Tasks are preemptive on one stack: the FROM_CPU line sits under the tick.",
+	description: "The PLL stays up so the USB console does not drop. SHA-1, SHA-256, AES-128 and AES-256 run on the accelerators. The HSM refuses the LP RNG: boot leaves the radio stopped, and this port has no SAR ADC entropy sequence, so the data register is not a source. A fuse slot is checked before HMAC upstream, RSA_DS or XTS uses it. The radio is the ESP32_RF accelerator; calibration lives in this series, and this series owns the modem clock sequence. Boot leaves the radio stopped. The PHY face stays off the device registry. mac.c keeps that face and leaves the MAC block off until it is brought up. drivers/wifi.c publishes wifi0 when IEEE 802.11 is in the build. SPI2 is a 20 MHz master on the crystal, and I2C0 is a 100 kHz master on the crystal. Tasks are preemptive on one stack: the FROM_CPU line sits under the tick.",
 	schedulers: ["0", "1", "2"],
 	scheduler: "2",
 	/* FROM_CPU sits under the tick. */
@@ -34,6 +34,7 @@ export const phi = {
 			"rf/rf.c",
 			"rf/device.c",
 			"mac.c",
+			"drivers/wifi.c",
 			"rftest.c",
 			"rf/11ax.c",
 			"rf/analog_cal.c",
@@ -66,6 +67,7 @@ export const phi = {
 	},
 	boot: [
 		"startup.c", "clock.c", "esp32.c", "gate.c", "gpio.c", "interrupt.c", "uart.c", "adc.c",
+		"spi.c", "i2c.c",
 		"../share.c",
 	],
 	headers: ["include/series.h", "include/adc.h"],

@@ -285,31 +285,10 @@ static void _sysinfo_op_set(void *user) {
 
 #ifdef MP_ARCH_RF_TEST
 	mp_uart_host_wait(15000);
-#ifdef SUPPORT_COMMON_DEVICE
-	{
-		static mp_device_subscribe_t _phySub;
-		mp_device_registry_t *found;
-		mp_device_phy_t *phy = NULL;
-		mp_ret_t opened = FALSE;
-
-		found = mp_device_registry_find(&sysinfo->kernel, MP_DEVICE_PHY, 0);
-		if(found)
-			phy = mp_device_phy(found, &_phySub);
-		if(phy && mp_device_phy_open(phy) == TRUE && mp_device_phy_hold(phy) == TRUE
-			&& mp_device_phy_tune(phy, 2437000000UL, 20000000UL) == TRUE)
-			opened = TRUE;
-		mp_printk("RF open %s", opened == TRUE ? "ok" : "failed");
-		if(phy) {
-			mp_device_phy_release(phy);
-			mp_device_phy_close(phy);
-			mp_printk("RF reopen %s", mp_device_phy_open(phy) == TRUE ? "ok" : "failed");
-		} else
-			mp_printk("RF reopen failed");
-		mp_arch_rf_test(phy);
-	}
+#ifdef SUPPORT_COMMON_PHY
+	mp_arch_rf_test();
 #else
 	mp_printk("RF open failed");
-	mp_printk("RF reopen failed");
 #endif
 #endif
 

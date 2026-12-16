@@ -28,12 +28,16 @@
 @{
 */
 
-#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_DEVICE)
+#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_PHY)
 void mp_c6_phy(mp_kernel_t *kernel);
-mp_device_phy_t *mp_c6_phy_face(void);
+mp_phy_t *mp_c6_phy_face(void);
 void mp_c6_phy_fini(mp_kernel_t *kernel);
-void mp_c6_mac(mp_kernel_t *kernel, mp_device_phy_t *phy);
+void mp_c6_mac(mp_kernel_t *kernel, mp_phy_t *phy);
 void mp_c6_mac_fini(mp_kernel_t *kernel);
+#endif
+#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_DEVICE) && defined(SUPPORT_COMMON_IEEE80211)
+void mp_c6_wifi(mp_kernel_t *kernel);
+void mp_c6_wifi_fini(mp_kernel_t *kernel);
 #endif
 
 static void _name(mp_kernel_t *kernel) {
@@ -71,15 +75,21 @@ mp_ret_t mp_machine_init(mp_kernel_t *kernel) {
 	mp_spi_init();
 	mp_i2c_init();
 	mp_interrupt_enable();
-#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_DEVICE)
+#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_PHY)
 	mp_c6_phy(kernel);
 	mp_c6_mac(kernel, mp_c6_phy_face());
+#endif
+#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_DEVICE) && defined(SUPPORT_COMMON_IEEE80211)
+	mp_c6_wifi(kernel);
 #endif
 	return(TRUE);
 }
 
 mp_ret_t mp_machine_fini(mp_kernel_t *kernel) {
-#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_DEVICE)
+#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_DEVICE) && defined(SUPPORT_COMMON_IEEE80211)
+	mp_c6_wifi_fini(kernel);
+#endif
+#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_PHY)
 	mp_c6_mac_fini(kernel);
 	mp_c6_phy_fini(kernel);
 #endif
@@ -233,7 +243,10 @@ void mp_machine_state_unset(mp_kernel_t *kernel) {
 #ifdef SUPPORT_COMMON_DEVICE
 	_die_withdraw(kernel);
 #endif
-#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_DEVICE)
+#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_DEVICE) && defined(SUPPORT_COMMON_IEEE80211)
+	mp_c6_wifi_fini(kernel);
+#endif
+#if defined(SUPPORT_ESP32_RF) && defined(SUPPORT_COMMON_PHY)
 	mp_c6_mac_fini(kernel);
 	mp_c6_phy_fini(kernel);
 #else

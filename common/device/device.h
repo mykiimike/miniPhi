@@ -89,8 +89,8 @@
 		MP_DEVICE_CHARGER,
 		/** address stem pixel. Instance: mp_device_pixel_t, one frame of three-byte pixels */
 		MP_DEVICE_PIXEL,
-		/** address stem phy. Instance: mp_device_phy_t, a medium */
-		MP_DEVICE_PHY,
+		/** address stem wifi. Instance: mp_device_wifi_t */
+		MP_DEVICE_WIFI,
 		/** address stem block. Face: mp_fs_block_t, one medium of sectors */
 		MP_DEVICE_BLOCK,
 		/** address stem gnss. Instance: mp_device_gnss_t, the last fix */
@@ -923,74 +923,39 @@
 	const char *mp_device_gnss_system_text(unsigned char system);
 
 	/**
-	 * An MP_DEVICE_PHY. One physical medium. RADIO tunes a carrier.
-	 * ETHERNET sets a link speed. A callback left NULL is absent:
-	 * the call returns FALSE. opened and held belong to the contract.
+	 * An MP_DEVICE_WIFI. The driver owns an mp_device_wifi_t, registers it
+	 * as the instance, and fills the callbacks. start() takes the radio
+	 * medium and brings the MAC up. Boot does not call start. Stop before
+	 * changing channels. A busy station can refuse a concurrent operation.
 	 */
-	typedef enum {
-		MP_DEVICE_PHY_RADIO = 0,
-		MP_DEVICE_PHY_ETHERNET,
-	} mp_device_phy_kind_t;
+	#define MP_DEVICE_WIFI_SSID_MAX 32
 
-	typedef struct mp_device_phy_s mp_device_phy_t;
+	typedef struct mp_device_wifi_s mp_device_wifi_t;
 
-	struct mp_device_phy_s {
-		mp_device_phy_kind_t kind;
-		mp_ret_t (*open)(mp_device_phy_t *phy);
-		void (*close)(mp_device_phy_t *phy);
-		mp_bool_t (*ready)(mp_device_phy_t *phy);
-		/** NULL makes hold return FALSE. Called when the contract grants the medium. */
-		mp_ret_t (*hold)(mp_device_phy_t *phy);
-		/** NULL skips the driver. Called when the contract returns the medium. */
-		void (*release)(mp_device_phy_t *phy);
-		/** Radio. NULL on an Ethernet PHY. Hertz and channel width in hertz. */
-		mp_ret_t (*tune)(mp_device_phy_t *phy, unsigned long hz, unsigned long width);
-		unsigned long hz, width;
-		unsigned long hz_min, hz_max, width_min, width_max;
-		/** Ethernet. NULL on a radio. duplex is 1 for full. */
-		mp_ret_t (*link)(mp_device_phy_t *phy, unsigned long bps, int duplex);
+	struct mp_device_wifi_s {
+		mp_ret_t (*start)(mp_device_wifi_t *wifi, unsigned long hz);
+		mp_ret_t (*stop)(mp_device_wifi_t *wifi);
+		mp_ret_t (*beacon)(mp_device_wifi_t *wifi, const char *ssid);
+		mp_ret_t (*probe)(mp_device_wifi_t *wifi, const char *ssid);
+		mp_ret_t (*poll)(mp_device_wifi_t *wifi);
+		const char *(*heard_ssid)(mp_device_wifi_t *wifi);
+		/**
+		 * Address 3 of the last heard frame, the BSSID. A probe request
+		 * leaves address 3 as broadcast, so this may be ff:ff:ff:ff:ff:ff.
+		 */
+		const unsigned char *(*heard_bssid)(mp_device_wifi_t *wifi);
+		/** Address 2 of the last heard frame: the transmitter that sent it. */
+		const unsigned char *(*heard_transmitter)(mp_device_wifi_t *wifi);
+		unsigned long (*heard)(mp_device_wifi_t *wifi);
+		/** YES after a successful start, until stop. The driver writes this. */
+		mp_bool_t up;
+		/** carrier of the last start, or 0 */
+		unsigned long hz;
 		void *user;
-		/** YES after a successful open, until close. The contract writes this. */
-		mp_bool_t opened;
-		/** YES while one caller holds the medium. The contract writes this. */
-		mp_bool_t held;
 	};
 
-	/** Subscribe and return the PHY. NULL when the device is gone. */
-	mp_device_phy_t *mp_device_phy(mp_device_registry_t *device, mp_device_subscribe_t *sub);
-	/** Power the medium. TRUE when it is up, also when it already was. */
-	mp_ret_t mp_device_phy_open(mp_device_phy_t *phy);
-	/** Power it down. A held medium is released first. */
-	void mp_device_phy_close(mp_device_phy_t *phy);
-	/** YES when the driver reports the medium usable. */
-	mp_bool_t mp_device_phy_ready(mp_device_phy_t *phy);
-	/**
-	 * Take the medium. FALSE when it is closed, already held, or the driver refuses.
-	 */
-	mp_ret_t mp_device_phy_hold(mp_device_phy_t *phy);
-	/** Return the medium. A caller that does not hold it returns. */
-	void mp_device_phy_release(mp_device_phy_t *phy);
-	/**
-	 * Set the carrier and the channel width, in hertz.
-	 * FALSE when the PHY is not held, the value is outside the published bounds,
-	 * or the driver refuses. A radio whose tune is NULL returns FALSE.
-	 */
-	mp_ret_t mp_device_phy_tune(mp_device_phy_t *phy, unsigned long hz, unsigned long width);
-	/** The carrier stored by the last tune, or 0. */
-	unsigned long mp_device_phy_hz(mp_device_phy_t *phy);
-	/** The width stored by the last tune, or 0. */
-	unsigned long mp_device_phy_width(mp_device_phy_t *phy);
-	/**
-	 * Set the link speed. FALSE when link is NULL or the driver refuses.
-	 * @param duplex 1 for full duplex
-	 */
-	mp_ret_t mp_device_phy_link(mp_device_phy_t *phy, unsigned long bps, int duplex);
-	/**
-	 * The arch bench of the radio behind phy, run once after the console
-	 * when the board sets MP_ARCH_RF_TEST. phy may be NULL. The weak
-	 * default does nothing.
-	 */
-	void mp_arch_rf_test(mp_device_phy_t *phy);
+	/** Subscribe and return the station. NULL when the device is gone. */
+	mp_device_wifi_t *mp_device_wifi(mp_device_registry_t *device, mp_device_subscribe_t *sub);
 
 	/**
 	 * Start the device manager, then the driver registry.

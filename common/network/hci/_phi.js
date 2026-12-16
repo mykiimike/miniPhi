@@ -2,10 +2,12 @@ export const phi = {
 	kind: "module",
 	name: "HCI",
 	label: "HCI",
+	group: ["network"],
 	description: "Bluetooth HCI host over a UART (H4). Resets the controller and reads its buffers, keeps the command and ACL credits, cuts and reassembles L2CAP frames, and resets the controller again when the stream is lost. Give the UART rts and cts pins: RTS rises when the task falls behind. Both queues hold about 600 bytes of pool when full.",
 	define: "SUPPORT_COMMON_HCI",
 	sources: ["hci.c", "hci_cmds.c"],
 	headers: ["hci.h"],
+	headerDir: "hci",
 	requires: ["CIRCULAR"],
 	settings: [
 		{ name: "MP_HCI_POLL", label: "Timeout check period", type: "number", unit: "ms", default: 100, min: 1, max: 1000 },
