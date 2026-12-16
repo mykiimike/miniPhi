@@ -3,3 +3,5 @@ config/dist/
 build/
 build-ci-*/
 build-headless/
+/bin/mpota/mpota
+/trust/

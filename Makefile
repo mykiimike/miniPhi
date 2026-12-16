@@ -1,4 +1,4 @@
-.PHONY: all clean config ctlint doc dudect firmware flash test
+.PHONY: all clean config ctlint doc dudect firmware flash test mpota
 
 test:
 	node config/test.js
@@ -10,6 +10,20 @@ dudect:
 	@mkdir -p build-ci-host
 	gcc -std=c99 -Wall -Wextra -Werror -O2 -Icommon/test -Icommon common/crypto/ct/test/dudect.c -o build-ci-host/dudect -lm
 	./build-ci-host/dudect
+
+MPOTA_CFLAGS = -std=c99 -Wall -Wextra -Werror -O2 -DMP_OTA_HOST -Icommon/test -Icommon
+ifneq ($(wildcard build/include/autoconf.h),)
+MPOTA_CFLAGS := -Ibuild/include $(MPOTA_CFLAGS)
+else
+MPOTA_CFLAGS += -DMP_OTA_SIGN=1 -DMP_OTA_SIGN_PQ=0 -DMP_OTA_CIPHER=1 -DMP_OTA_VERSION=1
+endif
+
+MPOTA_SRC = bin/mpota/mpota.c bin/mpota/generate.c bin/mpota/verify.c bin/mpota/trust.c bin/mpota/elf.c bin/mpota/keys.c bin/mpota/crypto_host.c \
+	common/ota/suite.c common/ota/hash.c common/ota/sign.c common/ota/aead.c common/ota/envelope.c common/ota/ota.c
+
+mpota:
+	@mkdir -p bin/mpota
+	gcc $(MPOTA_CFLAGS) $(MPOTA_SRC) -o bin/mpota/mpota -lm
 
 firmware:
 	node config/ci.js
