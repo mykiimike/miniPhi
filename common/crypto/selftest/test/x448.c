@@ -30,6 +30,7 @@
 #define SUPPORT_COMMON_CRYPTO_KDF_HKDF
 #define SUPPORT_COMMON_CRYPTO_KEM
 #define SUPPORT_COMMON_CRYPTO_KEM_X448
+#define SUPPORT_COMMON_CRYPTO_ECC_MONTGOMERY_CURVE448
 #define SUPPORT_COMMON_CRYPTO_SELFTEST
 #define MP_CRYPTO_SELFTEST_X448
 #include <mp.h>
@@ -58,7 +59,8 @@ void test_printk(const char *fmt, ...) {
 #include "../../mac/hmac/hmac.c"
 #include "../../kdf/hkdf/hkdf.c"
 #include "../../kem/dhkem.c"
-#include "../../kem/x448/x448.c"
+#include "../../ecc/montgomery/curve448/curve448.c"
+#include "../../kem/dhkem/x448/x448.c"
 #include "../kem/x448.c"
 int main(void) {
 	if(mp_crypto_selftest_x448() != YES) {

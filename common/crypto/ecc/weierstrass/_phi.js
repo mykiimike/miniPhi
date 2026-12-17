@@ -1,0 +1,33 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_ECC_WEIERSTRASS",
+	label: "Weierstrass",
+	group: ["crypto", "ecc"],
+	pqc: false,
+	description: "Shared short-Weierstrass arithmetic for NIST P-256, P-384, secp256k1, RFC 5639 Brainpool P-256/P-384/P-512 when those ECDSA modules are selected, and P-521 when ECDSA P-521 is selected. a is -3 unless the curve sets a (secp256k1 sets eight zero limbs, a = 0; each Brainpool curve stores its RFC 5639 a); cofactor 1. Coordinates are raw big-endian field elements. SEC1 public keys are uncompressed 0x04 || X || Y; the point at infinity, compressed and hybrid forms, a short or long encoding, and a coordinate that is not strictly below p are rejected. n*Q = O is not evaluated, because every non-identity point on these curves has order n. Products go through mp_crypto_bn_mul and mp_crypto_bn_mod. Brainpool primes are not NIST primes, so reduction is the same bignum division. A public scalar multiplication walks every bit of the field octet string: 256, 384, 512, or 528 for P-521, whose 521-bit elements occupy 66 octets. A 66-octet integer is reduced with the full division, not one subtraction. With MP_CRYPTO_SCA a secret scalar uses k + m*n and a randomly scaled base, and a missing mask generator fails the call without writing and without the plain ladder. The limb cap stays 12 unless Brainpool P-512 is built (16) or ECDSA P-521 is built (17). A 32-word Brainpool P-512 product fits the bignum scratch that already holds a 34-word P-521 product. MP_CRYPTO_WEIERSTRASS_SLOTS workspaces run at once; a caller waits instead of failing. Each call takes that pool, then the bignum pool.",
+	specs: {
+		standard: ["SEC1", "FIPS 186-5", "RFC 5639"],
+		security: "128, 192 or 256 bit",
+		lengths: { field: "32, 48, 64 or 66", scalar: "32, 48, 64 or 66" },
+		random: "secret scalar only",
+	},
+	sca: { status: "blinded", note: "mp_crypto_weierstrass_mul_secret under MP_CRYPTO_SCA adds a fresh 32-bit multiple of n to the scalar and scales the base by a fresh nonzero field element, then runs a fixed ladder over the octet string plus 32 bits (288, 416, or 560). The extra high bits of a P-521 encoding are zero. mp_crypto_mask_start failing returns NO and writes nothing; the plain ladder is a different entry, mp_crypto_weierstrass_mul_public, used for public scalars such as ECDSA verification. mp_crypto_weierstrass_base_shares multiplies the generator by two additive shares the caller already holds, each through the same blinded ladder, and does not start a mask generator of its own. The scalar is not split into shares here and a single mul_secret is not a shared nonce. Field multiplication is constant time and not masked. First order, algebraic only." },
+	define: "SUPPORT_COMMON_CRYPTO_ECC_WEIERSTRASS",
+	sources: ["weierstrass.c"],
+	headers: ["weierstrass.h"],
+	headerDir: "crypto",
+	requires: ["CRYPTO_BN", "CRYPTO_LOCK", "CRYPTO_CT", "CRYPTO_MASK"],
+	settings: [
+		{
+			name: "MP_CRYPTO_WEIERSTRASS_SLOTS",
+			label: "Weierstrass workspaces",
+			description: "Workspaces: operations on different cores at once; a caller never fails for lack of one, it waits",
+			type: "number",
+			default: 1,
+			min: 1,
+			max: 4,
+		},
+	],
+	tests: ["test/vec.c", "test/smp.c"],
+	ctlint: { exempt: [] },
+}

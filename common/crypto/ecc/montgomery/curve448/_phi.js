@@ -1,0 +1,22 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_ECC_MONTGOMERY_CURVE448",
+	label: "Curve448",
+	group: ["crypto", "ecc"],
+	pqc: false,
+	description: "Montgomery ladder for Curve448 (RFC 7748). The base point is u = 5. mp_crypto_curve448 runs one ladder; under MP_CRYPTO_SCA the caller passes the mask generator so two ladders of one X448 operation share it. mp_crypto_x448 starts that generator itself. The scalar is clamped inside. DHKEM stays in the X448 module, which calls this ladder.",
+	specs: {
+		standard: ["RFC 7748"],
+		security: "224 bit",
+		lengths: { scalar: "56", point: "56" },
+		random: "mask only",
+	},
+	sca: { status: "blinded", note: "Under MP_CRYPTO_SCA the ladder starts at (λu : λ) and, after every conditional swap, multiplies (X2, Z2) by a fresh non-zero field element and (X3, Z3) by another. The scalar is split per 32-bit word before the clamp and each of the 448 bits is taken from a refreshed word. The swap is two cswaps of those bit shares. No k+r*order blinding, so RFC 7748 outputs stay exact. mp_crypto_x448 writes 56 zero bytes when the mask generator has no entropy and does not run the ladder. The caller of mp_crypto_curve448 owns the generator. First order only." },
+	define: "SUPPORT_COMMON_CRYPTO_ECC_MONTGOMERY_CURVE448",
+	sources: ["curve448.c"],
+	headers: ["curve448.h"],
+	headerDir: "crypto",
+	requires: ["CRYPTO_CT", "CRYPTO_MASK"],
+	tests: ["test/ladder.c"],
+	ctlint: { exempt: [] },
+}

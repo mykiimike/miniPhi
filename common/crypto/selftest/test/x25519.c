@@ -30,6 +30,7 @@
 #define SUPPORT_COMMON_CRYPTO_KDF_HKDF
 #define SUPPORT_COMMON_CRYPTO_KEM
 #define SUPPORT_COMMON_CRYPTO_KEM_X25519
+#define SUPPORT_COMMON_CRYPTO_ECC_MONTGOMERY_CURVE25519
 #define SUPPORT_COMMON_CRYPTO_SELFTEST
 #define MP_CRYPTO_SELFTEST_X25519
 #include <mp.h>
@@ -60,7 +61,8 @@ void test_printk(const char *fmt, ...) {
 #include "../../mac/hmac/hmac.c"
 #include "../../kdf/hkdf/hkdf.c"
 #include "../../kem/dhkem.c"
-#include "../../kem/x25519/x25519.c"
+#include "../../ecc/montgomery/curve25519/curve25519.c"
+#include "../../kem/dhkem/x25519/x25519.c"
 #include "../kem/x25519.c"
 int main(void) {
 	if(mp_crypto_selftest_x25519() != YES) {

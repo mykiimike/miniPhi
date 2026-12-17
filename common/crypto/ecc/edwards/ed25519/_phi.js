@@ -1,0 +1,22 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_ECC_EDWARDS_ED25519",
+	label: "Ed25519 curve",
+	group: ["crypto", "ecc"],
+	pqc: false,
+	description: "Twisted Edwards curve of Ed25519 (RFC 8032). The field is 2^255 - 19, sixteen 16-bit limbs, and a point is extended coordinates. A scalar multiplication is a fixed 256-step ladder. Limb products go through mp_ct_muls. Scalars mod L use the bignum. The scratch is a pool of MP_CRYPTO_ED25519_SLOTS workspaces, the same setting as the Ed25519 signature: the signature takes one workspace for the whole operation and gives it back after wiping it. The signature, the hash and the key layout stay in ED25519.",
+	specs: {
+		standard: ["RFC 8032"],
+		security: "128 bit",
+		lengths: { scalar: "32", point: "32" },
+		random: "mask only",
+	},
+	sca: { status: "blinded", note: "Under MP_CRYPTO_SCA a base multiplication is one additive share plus a random 32-bit multiple of L, as a fixed 288-bit scalar, on a base scaled by a fresh non-zero field element. Two shares are multiplied in either order and added, so the scalar is not recombined. mp_crypto_ed25519_shares_mod turns Boolean shares into additive shares mod L with mp_crypto_mask_b2a_wide and subtracts the public offset from one share. The caller owns the mask generator and fails closed when it does not start. Verification uses the unmasked ladder. First order only." },
+	define: "SUPPORT_COMMON_CRYPTO_ECC_EDWARDS_ED25519",
+	sources: ["ed25519.c"],
+	headers: ["edwards25519.h"],
+	headerDir: "crypto",
+	requires: ["CRYPTO_BN", "CRYPTO_LOCK", "CRYPTO_CT", "CRYPTO_MASK"],
+	tests: ["test/base.c"],
+	ctlint: { exempt: [] },
+}

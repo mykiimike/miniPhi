@@ -11,6 +11,7 @@
 #define SUPPORT_COMMON_CRYPTO_KDF_HKDF
 #define SUPPORT_COMMON_CRYPTO_KEM
 #define SUPPORT_COMMON_CRYPTO_KEM_X448
+#define SUPPORT_COMMON_CRYPTO_ECC_MONTGOMERY_CURVE448
 #define SUPPORT_COMMON_CRYPTO_CT
 #include <mp.h>
 #include <crypto/sha512.h>
@@ -30,7 +31,8 @@
 #include "../../crypto/mac/hmac/hmac.c"
 #include "../../crypto/kdf/hkdf/hkdf.c"
 #include "../../crypto/kem/dhkem.c"
-#include "../../crypto/kem/x448/x448.c"
+#include "../../crypto/ecc/montgomery/curve448/curve448.c"
+#include "../../crypto/kem/dhkem/x448/x448.c"
 
 int main(void) {
 	uint8_t scalar[56], point[56], out[56];

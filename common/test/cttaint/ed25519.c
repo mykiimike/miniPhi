@@ -14,6 +14,7 @@
 #define SUPPORT_COMMON_CRYPTO_BN
 #define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_SIGN_ED25519
+#define SUPPORT_COMMON_CRYPTO_ECC_EDWARDS_ED25519
 #include <mp.h>
 #include <crypto/sha512.h>
 #include <crypto/lock.h>
@@ -30,7 +31,8 @@
 #define _wide _bn_wide
 #include "../../crypto/bn/bn.c"
 #undef _wide
-#include "../../crypto/sign/ed25519/ed25519.c"
+#include "../../crypto/ecc/edwards/ed25519/ed25519.c"
+#include "../../crypto/sign/eddsa/ed25519/ed25519.c"
 
 int main(void) {
 	uint8_t seed[MP_CRYPTO_ED25519_SEED], priv[MP_CRYPTO_ED25519_PRIV], pub[MP_CRYPTO_ED25519_PUB], sig[MP_CRYPTO_ED25519_SIG];

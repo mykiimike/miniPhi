@@ -15,6 +15,7 @@
 #define SUPPORT_COMMON_CRYPTO_BN
 #define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P256
+#define SUPPORT_COMMON_CRYPTO_ECC_WEIERSTRASS
 #define MP_CRYPTO_ECDSA_DETERMINISTIC 1
 #include <mp.h>
 #include <crypto/sha256.h>
@@ -38,7 +39,8 @@
 #define _wide _bn_wide
 #include "../../crypto/bn/bn.c"
 #undef _wide
-#include "../../crypto/sign/ecdsa_p256/ecdsa_p256.c"
+#include "../../crypto/ecc/weierstrass/weierstrass.c"
+#include "../../crypto/sign/ecdsa/p256/ecdsa_p256.c"
 
 int main(void) {
 	uint8_t seed[32], priv[MP_CRYPTO_ECDSA_P256_PRIV], pub[64], sig[64];

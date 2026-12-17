@@ -73,11 +73,11 @@ unsigned int mp_crypto_dhkem(uint8_t *ss, unsigned int ssLen, const char *hash, 
 	n += dhLen;
 	prkLen = mp_crypto_hkdf_extract(hash, NULL, 0, labeled, n, prk);
 	if(!prkLen) {
-		memset(labeled, 0, sizeof(labeled));
-		memset(prk, 0, sizeof(prk));
+		mp_crypto_wipe(labeled, sizeof(labeled));
+		mp_crypto_wipe(prk, sizeof(prk));
 		return(0);
 	}
-	memset(labeled, 0, sizeof(labeled));
+	mp_crypto_wipe(labeled, sizeof(labeled));
 	labeled[0] = (uint8_t)(ssLen >> 8);
 	labeled[1] = (uint8_t)ssLen;
 	n = 2;
@@ -91,10 +91,10 @@ unsigned int mp_crypto_dhkem(uint8_t *ss, unsigned int ssLen, const char *hash, 
 		memcpy(labeled + n, kem_context, contextLen);
 	n += contextLen;
 	n = mp_crypto_hkdf_expand(hash, prk, prkLen, labeled, n, ss, ssLen);
-	memset(labeled, 0, sizeof(labeled));
-	memset(prk, 0, sizeof(prk));
+	mp_crypto_wipe(labeled, sizeof(labeled));
+	mp_crypto_wipe(prk, sizeof(prk));
 	if(n != ssLen) {
-		memset(ss, 0, ssLen);
+		mp_crypto_wipe(ss, ssLen);
 		return(0);
 	}
 	return(ssLen);
