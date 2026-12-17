@@ -82,6 +82,21 @@
 	#ifdef SUPPORT_COMMON_CRYPTO_CIPHER_AES
 			mp_crypto_aes_t aes;
 	#endif
+	#ifdef SUPPORT_COMMON_CRYPTO_CIPHER_SM4
+			mp_crypto_sm4_t sm4;
+	#endif
+	#ifdef SUPPORT_COMMON_CRYPTO_CIPHER_CAMELLIA
+			mp_crypto_camellia_t camellia;
+	#endif
+	#ifdef SUPPORT_COMMON_CRYPTO_CIPHER_ARIA
+			mp_crypto_aria_t aria;
+	#endif
+	#ifdef SUPPORT_COMMON_CRYPTO_CIPHER_TWOFISH
+			mp_crypto_twofish_t twofish;
+	#endif
+	#ifdef SUPPORT_COMMON_CRYPTO_CIPHER_SERPENT
+			mp_crypto_serpent_t serpent;
+	#endif
 			uint8_t raw[MP_CRYPTO_CIPHER_KEY_MAX * 4];
 		} ctx;
 	};

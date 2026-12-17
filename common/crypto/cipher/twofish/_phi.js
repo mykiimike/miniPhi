@@ -1,0 +1,47 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_CIPHER_TWOFISH",
+	label: "Twofish",
+	group: ["crypto", "cipher"],
+	pqc: false,
+	description: "Twofish block cipher (Schneier, Kelsey, Whiting, Wagner, Hall and Ferguson, AES submission), 128-bit block, 16 Feistel rounds, input and output whitening. The key length picks Twofish-128, Twofish-192 or Twofish-256 (16, 24 or 32 bytes). mp_crypto_twofish_init() accepts all three; MP_CRYPTO_TWOFISH_BITS is the length the generic cipher dispatch should advertise. When the generic CIPHER API is enabled it is registered as TWOFISH. The caller owns the context, so nothing is allocated. There is no S-box table and no expanded 1024-byte S-box: q0 and q1 are the submission 4-bit boxes evaluated as Boolean circuits, the Reed-Solomon word S is stored compactly, and those key bytes are applied on every block. MDS is the submission matrix over GF(2^8)/(x^8+x^6+x^5+x^3+1), reduction 0x169. The Reed-Solomon matrix is over GF(2^8)/(x^8+x^6+x^3+x^2+1), reduction 0x14d. A field multiply is a fixed circuit; the reduction bit is a mask. With MP_CRYPTO_SCA the subkeys, S and the block stay Boolean shares from the key load through the last round. Each AND of a q-box or a field multiply is mp_crypto_mask_and, and a PHT addition is mp_crypto_mask_add. Init and each block fail closed when the mask generator has no entropy and do not fall back to the plain cipher. The 16 rounds are dependent, so they are not shuffled. No Twofish accelerator is declared.",
+	specs: {
+		standard: ["Twofish AES submission"],
+		security: "128 / 192 / 256 bit",
+		lengths: { block: "16", key: "16 / 24 / 32" },
+		random: "none",
+	},
+	sca: {
+		status: "masked",
+		note: "Under MP_CRYPTO_SCA, the round subkeys, the compact Reed-Solomon S-box key and the block are Boolean shares from the key load through the last round. Key-dependent S-box inputs stay shared: XOR of a key share is linear, the q-box ANDs and the MDS ANDs are mp_crypto_mask_and, and the MDS XOR network is share by share. The PHT uses mp_crypto_mask_add. Shares are refreshed on every block. Public input enters as (block, 0) and is refreshed. The public block is unmasked only in mp_crypto_twofish_update_block() and mp_crypto_twofish_update_block_inv(); only the ciphertext or plaintext is opened. mp_crypto_twofish_block_shares keeps the block masked. First order. Fails closed without entropy. No accelerator.",
+	},
+	define: "SUPPORT_COMMON_CRYPTO_CIPHER_TWOFISH",
+	requires: ["CRYPTO_CT", "CRYPTO_MASK"],
+	sources: ["twofish.c"],
+	headers: ["twofish.h"],
+	headerDir: "crypto",
+	settings: [
+		{
+			name: "MP_CRYPTO_TWOFISH_BITS",
+			label: "Key size",
+			type: "enum",
+			values: ["128", "192", "256"],
+			labels: ["Twofish-128", "Twofish-192", "Twofish-256"],
+			default: "128",
+		},
+		{
+			/* Masked context is 356 bytes: k64, sk[40][2], s[4][2]. */
+			name: "MP_CRYPTO_TWOFISH_RAM",
+			label: "RAM",
+			type: "number",
+			unit: "bytes",
+			default: 384,
+			min: 384,
+			max: 2048,
+			ram: true,
+		},
+	],
+	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: { exempt: [] },
+}
