@@ -1,0 +1,45 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_KDF_SCRYPT",
+	label: "scrypt",
+	group: ["crypto", "kdf"],
+	pqc: false,
+	description: "scrypt (RFC 7914): mp_crypto_scrypt(password, passwordlen, salt, saltlen, N, r, p, workspace, workspace_len, out, dkLen). PBKDF2-HMAC-SHA-256 around ROMix; ROMix is BlockMix of Salsa20/8. Salsa20/8 lives in this module, not as a public cipher. PBKDF2 is mp_crypto_pbkdf2() and, under MP_CRYPTO_SCA, mp_crypto_pbkdf2_shares(); there is no second PBKDF2 and no second HMAC. Not selected by mp_crypto_kdf(), whose signature has no N, r or p. mp_crypto_scrypt_workspace() sizes the caller-owned buffer; nothing is allocated and V is not static. N must be a power of 2 greater than 1. r and p are at least 1. 128 * r * N is V and must not exceed MP_CRYPTO_SCRYPT_MEM_MAX (default 32 MiB). N * r * p must not exceed MP_CRYPTO_SCRYPT_WORK_MAX (default 1048576). Products that overflow uint32_t are refused. An empty password and an empty salt follow the RFC. dkLen 0 returns 0 and writes nothing. dkLen is at most 255 SHA-256 digests. RFC 7914 section 12 N=1048576 needs 1 GiB and is above the default memory bound. The known-answer self-test uses N=16 r=1 p=1, a few kibibytes, so it defaults on.",
+	specs: {
+		standard: ["RFC 7914"],
+		security: "memory-hard; first-order masked under MP_CRYPTO_SCA, including an oblivious Integerify scan of V",
+		lengths: { dkLen: "0..8160" },
+		random: "mask generator when MP_CRYPTO_SCA is set; none otherwise",
+	},
+	sca: {
+		status: "masked",
+		note: "With MP_CRYPTO_SCA the password is the HMAC key of both PBKDF2 calls and stays masked there. mp_crypto_pbkdf2_wide_shares() writes the first B as two shares. ROMix, V and BlockMix stay in Boolean shares. Salsa20/8 additions use mp_crypto_mask_add. Integerify of the last 64-octet block of X stays in shares. Every V block is then read, and mp_crypto_mask_eq_mask plus mp_crypto_mask_and select the RFC block, so the address does not depend on B. After ROMix, B stays in shares as the salt of mp_crypto_pbkdf2_shares(). The derived key is published. Missing mask entropy returns 0 and writes nothing. No plain fallback. The oblivious scan costs N reads of V per ROMix step.",
+	},
+	define: "SUPPORT_COMMON_CRYPTO_KDF_SCRYPT",
+	requires: ["CRYPTO_KDF_PBKDF2", "CRYPTO_HASH_SHA256", "CRYPTO_MAC_HMAC", "CRYPTO_CT", "CRYPTO_MASK"],
+	sources: ["scrypt.c"],
+	headers: ["scrypt.h"],
+	headerDir: "crypto",
+	settings: [
+		{
+			name: "MP_CRYPTO_SCRYPT_MEM_MAX",
+			label: "scrypt V bytes (128 * r * N)",
+			description: "Maximum of 128 * r * N. Default 33554432 (32 MiB). RFC 7914 N=16384 r=8 needs 16 MiB. N=1048576 r=8 needs 1 GiB and is refused at the default.",
+			type: "number",
+			default: 33554432,
+			min: 256,
+		},
+		{
+			name: "MP_CRYPTO_SCRYPT_WORK_MAX",
+			label: "scrypt work (N * r * p)",
+			description: "Maximum of N * r * p. Default 1048576. The first three RFC 7914 section 12 vectors need at most 131072.",
+			type: "number",
+			default: 1048576,
+			min: 2,
+		},
+	],
+	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	// Public layout: 128 * r, V size, work product. No secret division.
+	ctlint: { exempt: ["_scrypt_layout"] },
+}

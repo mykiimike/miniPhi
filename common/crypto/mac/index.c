@@ -52,6 +52,10 @@ enum {
 	_MP_CRYPTO_MAC_BLAKE2S,
 	_MP_CRYPTO_MAC_BLAKE2B,
 	_MP_CRYPTO_MAC_POLY1305,
+	_MP_CRYPTO_MAC_SIPHASH,
+	_MP_CRYPTO_MAC_CMAC,
+	_MP_CRYPTO_MAC_KMAC128,
+	_MP_CRYPTO_MAC_KMAC256,
 };
 
 static char _mp_crypto_mac_upper(char c) {
@@ -73,9 +77,9 @@ static const char *_mp_crypto_mac_after(const char *name, const char *prefix) {
  * @brief Start a MAC
  *
  * @param[in] mac Context, owned by the caller
- * @param[in] name "HMAC-" and a hash of the build, "BLAKE2S", "BLAKE2B"; any case
+ * @param[in] name "HMAC-" and a hash of the build, "BLAKE2S", "BLAKE2B", "POLY1305", "SIPHASH", "CMAC", "KMAC128" or "KMAC256"; any case
  * @param[in] key Key bytes
- * @param[in] keylen Key length; BLAKE2s takes at most 32, BLAKE2b at most 64
+ * @param[in] keylen Key length; BLAKE2s takes at most 32, BLAKE2b at most 64, SipHash exactly 16, CMAC 16, 24 or 32, KMAC at least 1
  * @return FALSE when the build does not carry name, the key does not fit,
  * or the masked MAC cannot start (no mask entropy under MP_CRYPTO_SCA)
  */
@@ -127,6 +131,38 @@ mp_ret_t mp_crypto_mac_init(mp_crypto_mac_t *mac, const char *name, const void *
 	}
 #endif
 
+#ifdef SUPPORT_COMMON_CRYPTO_MAC_SIPHASH
+	rest = _mp_crypto_mac_after(name, "SIPHASH");
+	if(rest && !*rest && mp_crypto_siphash_init(&mac->ctx.siphash, key, keylen) == TRUE) {
+		mac->kind = _MP_CRYPTO_MAC_SIPHASH;
+		mac->size = MP_CRYPTO_SIPHASH_SIZE;
+		return(TRUE);
+	}
+#endif
+
+#ifdef SUPPORT_COMMON_CRYPTO_MAC_CMAC
+	rest = _mp_crypto_mac_after(name, "CMAC");
+	if(rest && !*rest && mp_crypto_cmac_init(&mac->ctx.cmac, key, keylen) == TRUE) {
+		mac->kind = _MP_CRYPTO_MAC_CMAC;
+		mac->size = MP_CRYPTO_CMAC_SIZE;
+		return(TRUE);
+	}
+#endif
+
+#ifdef SUPPORT_COMMON_CRYPTO_MAC_KMAC
+	rest = _mp_crypto_mac_after(name, "KMAC128");
+	if(rest && !*rest && mp_crypto_kmac128_init(&mac->ctx.kmac, key, keylen, NULL, 0) == TRUE) {
+		mac->kind = _MP_CRYPTO_MAC_KMAC128;
+		mac->size = MP_CRYPTO_KMAC128_SIZE;
+		return(TRUE);
+	}
+	rest = _mp_crypto_mac_after(name, "KMAC256");
+	if(rest && !*rest && mp_crypto_kmac256_init(&mac->ctx.kmac, key, keylen, NULL, 0) == TRUE) {
+		mac->kind = _MP_CRYPTO_MAC_KMAC256;
+		mac->size = MP_CRYPTO_KMAC256_SIZE;
+		return(TRUE);
+	}
+#endif
 
 	(void)rest;
 	memset(mac, 0, sizeof(*mac));
@@ -136,7 +172,7 @@ mp_ret_t mp_crypto_mac_init(mp_crypto_mac_t *mac, const char *name, const void *
 /**
  * @brief MAC more bytes
  *
- * Does nothing on a MAC that is not started. A rejected BLAKE2 update
+ * Does nothing on a MAC that is not started. A rejected BLAKE2 or SipHash update
  * invalidates the MAC: final must not authenticate an accepted prefix.
  *
  * @param[in] mac Context
@@ -165,6 +201,23 @@ void mp_crypto_mac_update(mp_crypto_mac_t *mac, const void *data, unsigned int s
 #ifdef SUPPORT_COMMON_CRYPTO_MAC_POLY1305
 		case _MP_CRYPTO_MAC_POLY1305:
 			mp_crypto_poly1305_update(&mac->ctx.poly1305, data, size);
+			break;
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_MAC_SIPHASH
+		case _MP_CRYPTO_MAC_SIPHASH:
+			if(mp_crypto_siphash_update(&mac->ctx.siphash, data, size) != TRUE)
+				mp_crypto_wipe(mac, sizeof(*mac));
+			break;
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_MAC_CMAC
+		case _MP_CRYPTO_MAC_CMAC:
+			mp_crypto_cmac_update(&mac->ctx.cmac, data, size);
+			break;
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_MAC_KMAC
+		case _MP_CRYPTO_MAC_KMAC128:
+		case _MP_CRYPTO_MAC_KMAC256:
+			mp_crypto_kmac_update(&mac->ctx.kmac, data, size);
 			break;
 #endif
 		default:
@@ -217,6 +270,23 @@ unsigned int mp_crypto_mac_final(mp_crypto_mac_t *mac, uint8_t *tag) {
 #ifdef SUPPORT_COMMON_CRYPTO_MAC_POLY1305
 		case _MP_CRYPTO_MAC_POLY1305:
 			size = mp_crypto_poly1305_final(&mac->ctx.poly1305, tag);
+			break;
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_MAC_SIPHASH
+		case _MP_CRYPTO_MAC_SIPHASH:
+			if(mp_crypto_siphash_final(&mac->ctx.siphash, tag) != TRUE)
+				size = 0;
+			break;
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_MAC_CMAC
+		case _MP_CRYPTO_MAC_CMAC:
+			size = mp_crypto_cmac_final(&mac->ctx.cmac, tag);
+			break;
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_MAC_KMAC
+		case _MP_CRYPTO_MAC_KMAC128:
+		case _MP_CRYPTO_MAC_KMAC256:
+			size = mp_crypto_kmac_final(&mac->ctx.kmac, tag, size);
 			break;
 #endif
 		default:

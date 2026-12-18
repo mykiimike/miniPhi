@@ -90,6 +90,34 @@ _MP_CRYPTO_HASH_WRAP(sha512, mp_crypto_sha512_t)
 _MP_CRYPTO_HASH_WRAP(sha3_256, mp_crypto_sha3_256_t)
 _MP_CRYPTO_HASH_WRAP(sha3_512, mp_crypto_sha3_512_t)
 #endif
+#ifdef SUPPORT_COMMON_CRYPTO_HASH_SM3
+static void _mp_crypto_hash_sm3_init(void *ctx) {
+	(void)mp_crypto_sm3_init(ctx);
+}
+static void _mp_crypto_hash_sm3_update(void *ctx, const void *data, unsigned int size) {
+	mp_crypto_sm3_t *sm3 = ctx;
+
+	if(mp_crypto_sm3_update(sm3, data, size) != TRUE) {
+		mp_crypto_wipe(sm3, sizeof(*sm3));
+		sm3->dead = 1;
+	}
+}
+static void _mp_crypto_hash_sm3_final(void *ctx, uint8_t *digest) {
+	(void)mp_crypto_sm3_final(ctx, digest);
+}
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_HASH_ASCON
+static void _mp_crypto_hash_ascon_init(void *ctx) {
+	mp_crypto_ascon_hash256_init(ctx);
+}
+static void _mp_crypto_hash_ascon_update(void *ctx, const void *data, unsigned int size) {
+	if(mp_crypto_ascon_hash256_update(ctx, data, size) != TRUE)
+		mp_crypto_ascon_hash_clear(ctx);
+}
+static void _mp_crypto_hash_ascon_final(void *ctx, uint8_t *digest) {
+	(void)mp_crypto_ascon_hash256_final(ctx, digest);
+}
+#endif
 
 static const mp_crypto_hash_algo_t _mp_crypto_hash_algos[] = {
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_BLAKE2S
@@ -113,6 +141,12 @@ static const mp_crypto_hash_algo_t _mp_crypto_hash_algos[] = {
 #ifdef SUPPORT_COMMON_CRYPTO_HASH_SHAKE
 	_MP_CRYPTO_HASH_ENTRY(sha3_256, "SHA3_256", "SHA3-256", 32, 136),
 	_MP_CRYPTO_HASH_ENTRY(sha3_512, "SHA3_512", "SHA3-512", 64, 72),
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_HASH_SM3
+	_MP_CRYPTO_HASH_ENTRY(sm3, "SM3", "SM3", MP_CRYPTO_SM3_SIZE, MP_CRYPTO_SM3_BLOCK),
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_HASH_ASCON
+	_MP_CRYPTO_HASH_ENTRY(ascon, "ASCON_HASH", "Ascon-Hash256", MP_CRYPTO_ASCON_HASH256_LEN, MP_CRYPTO_ASCON_HASH_RATE),
 #endif
 	{ NULL, NULL, 0, 0, NULL, NULL, NULL },
 };
@@ -228,6 +262,20 @@ unsigned int mp_crypto_hash_digest(mp_crypto_hash_t *hash, uint8_t *digest) {
 #if MP_CRYPTO_BLAKE2B
 	if(hash->algo->final == _mp_crypto_hash_blake2b_final) {
 		if(mp_crypto_blake2b_final(&hash->ctx.blake2b, digest) != TRUE)
+			size = 0;
+	}
+	else
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_HASH_SM3
+	if(hash->algo->final == _mp_crypto_hash_sm3_final) {
+		if(mp_crypto_sm3_final(&hash->ctx.sm3, digest) != TRUE)
+			size = 0;
+	}
+	else
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_HASH_ASCON
+	if(hash->algo->final == _mp_crypto_hash_ascon_final) {
+		if(mp_crypto_ascon_hash256_final(&hash->ctx.ascon, digest) != TRUE)
 			size = 0;
 	}
 	else

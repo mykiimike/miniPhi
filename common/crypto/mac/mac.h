@@ -54,6 +54,15 @@
 		#ifdef SUPPORT_COMMON_CRYPTO_MAC_POLY1305
 			mp_crypto_poly1305_t poly1305;
 		#endif
+		#ifdef SUPPORT_COMMON_CRYPTO_MAC_SIPHASH
+			mp_crypto_siphash_t siphash;
+		#endif
+		#ifdef SUPPORT_COMMON_CRYPTO_MAC_CMAC
+			mp_crypto_cmac_t cmac;
+		#endif
+		#ifdef SUPPORT_COMMON_CRYPTO_MAC_KMAC
+			mp_crypto_kmac_t kmac;
+		#endif
 			uint8_t none;
 		} ctx;
 	};
@@ -61,7 +70,7 @@
 	/** @} */
 
 	/**
-	 * "HMAC-SHA256", "hmac-sha-256", "BLAKE2S", "BLAKE2B"...
+	 * "HMAC-SHA256", "hmac-sha-256", "BLAKE2S", "BLAKE2B", "SIPHASH", "CMAC", "KMAC128", "KMAC256"...
 	 * FALSE when the build does not carry name or the key does not fit; mac is then cleared.
 	 */
 	mp_ret_t mp_crypto_mac_init(mp_crypto_mac_t *mac, const char *name, const void *key, unsigned int keylen);

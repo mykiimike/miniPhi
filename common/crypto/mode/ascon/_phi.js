@@ -1,0 +1,27 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_MODE_ASCON",
+	label: "Ascon-AEAD128",
+	group: ["crypto", "mode"],
+	pqc: false,
+	description: "NIST SP 800-232 Ascon-AEAD128. 16-byte key, 16-byte nonce, 16-byte rate, Ascon-p[12] for init and final, Ascon-p[8] for associated data and plaintext, little-endian. The initial value is 0x00001000808c0001. The tag is 16 bytes; a call may keep the leftmost 4 to 16 bytes (section 4.2.1). Nonce masking (section 4.2.2) is a separate function with a second 16-byte key and is not selected by passing a longer key. Decryption writes plaintext only after the tag matches, so a mismatch leaves the output buffer untouched. A single call longer than 2^54 bytes is refused. The caller still has to keep the nonce unique and the total data under a key, including the nonce, within 2^54 bytes. With MP_CRYPTO_SCA the key and the state are Boolean shares through the shared permutation. A seal opens the ciphertext and only the requested tag bytes. Verification opens the accept bit. Plaintext is opened only on the second pass, after the tag matches. No mask entropy fails the call and does not run the clear permutation.",
+	specs: {
+		standard: ["NIST SP 800-232"],
+		security: "128 bit",
+		lengths: { key: "16", nonce: "16", tag: "4..16", rate: "16" },
+		random: "nonce",
+		failure: "abort",
+	},
+	sca: {
+		status: "masked",
+		note: "Under MP_CRYPTO_SCA the key, nonce-mask key and input plaintext are split byte by byte before forming words, and the 320-bit state stays in Boolean shares. Ascon-p uses mp_crypto_ascon_permute_shares, whose S-box AND is mp_crypto_mask_and64. Public associated data and nonce enter share 0. The key shares are refreshed before each key addition after initialization. Opening a rate or tag word masks off every byte the call does not return, including the pad bit and a truncated tag suffix, and only then combines the shares. Verification keeps the tag in shares, compares the requested prefix with masked ORs, and opens the accept bit. Decryption's first pass does not open plaintext; a match runs a second pass that xors ciphertext into the rate shares and opens only the plaintext bytes handed to the caller. A missing generator returns FALSE, writes nothing, and does not fall back to the clear mode. Nonce masking keeps the masked nonce in shares and never returns it.",
+	},
+	define: "SUPPORT_COMMON_CRYPTO_MODE_ASCON",
+	requires: ["CRYPTO_PERMUTATION_ASCON", "CRYPTO_CT", "CRYPTO_MASK"],
+	sources: ["ascon_aead.c"],
+	headers: ["ascon_aead.h"],
+	headerDir: "crypto",
+	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: {},
+}

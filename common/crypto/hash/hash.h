@@ -93,6 +93,12 @@
 			mp_crypto_sha3_256_t sha3_256;
 			mp_crypto_sha3_512_t sha3_512;
 		#endif
+		#ifdef SUPPORT_COMMON_CRYPTO_HASH_SM3
+			mp_crypto_sm3_t sm3;
+		#endif
+		#ifdef SUPPORT_COMMON_CRYPTO_HASH_ASCON
+			mp_crypto_ascon_hash_t ascon;
+		#endif
 			uint8_t none;
 		} ctx;
 	};

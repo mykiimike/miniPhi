@@ -1,0 +1,21 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_KDF_SP800108",
+	label: "SP 800-108",
+	group: ["crypto", "kdf"],
+	pqc: false,
+	description: "NIST SP 800-108r1 KDF in counter mode, feedback mode and double-pipeline mode: mp_crypto_sp800108(prf, mode, r, flags, kdk, kdklen, label, labellen, context, contextlen, iv, ivlen, out, L). Not selected by mp_crypto_kdf(), whose signature has no mode, PRF, label, or counter width; PBKDF2 and Argon2 are the same. PRF names are HMAC-SHA256, and HMAC-SHA1, HMAC-SHA384 and HMAC-SHA512 when that hash is in the build, and CMAC when CRYPTO_MAC_CMAC is in the build. flags SPEC builds Label || 0x00 || Context || [L]_2; [L]_2 is the output length in bits as four octets. An empty label and an empty context are allowed. flags 0 takes Label || Context as an already encoded fixed input, matching NIST CAVP FixedInputData. The counter is r bits, r 8, 16, 24 or 32; feedback and pipeline take r 0 to omit it. The KDK is a cryptographic key: an empty key is refused. L 0 returns 0 and writes nothing. L is bytes, at most 255 PRF blocks. Output is the concatenation of PRF blocks, last block truncated. The caller owns every buffer. With MP_CRYPTO_SCA the KDK is the HMAC key and stays masked; HMAC PRF outputs stay in shares until the derived key is written. CMAC has no share API: its tag is opened at each PRF invocation, including feedback and pipeline intermediates. Any PRF HMAC refuses under MP_CRYPTO_SCA is refused here, with no plain fallback. No entropy returns 0 and writes nothing.",
+	specs: {
+		standard: ["NIST SP 800-108r1", "NIST SP 800-108"],
+		random: "none",
+	},
+	sca: { status: "masked", note: "With MP_CRYPTO_SCA the KDK enters as the HMAC key. HMAC PRF outputs stay in Boolean shares between iterations; the derived key is unmasked for the caller. SHA-1, SHA-256, SHA-384 and SHA-512 only; any other HMAC hash is refused with no plain fallback. CMAC has no share API: under MP_CRYPTO_SCA CMAC still masks AES internally, but each CMAC tag is opened when it is produced, including as a feedback or pipeline intermediate. That residual is documented because a second CMAC is not added. No entropy returns 0 and writes nothing." },
+	define: "SUPPORT_COMMON_CRYPTO_KDF_SP800108",
+	requires: ["CRYPTO_HASH", "CRYPTO_MAC_HMAC", "CRYPTO_CT", "CRYPTO_MASK"],
+	sources: ["sp800108.c"],
+	headers: ["sp800108.h"],
+	headerDir: "crypto",
+	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: { exempt: [] },
+}

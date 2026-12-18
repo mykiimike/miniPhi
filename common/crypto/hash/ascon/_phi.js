@@ -1,0 +1,27 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_HASH_ASCON",
+	label: "Ascon-Hash256 / XOF128 / CXOF128",
+	group: ["crypto", "hash"],
+	pqc: false,
+	description: "NIST SP 800-232 Ascon-Hash256, Ascon-XOF128 and Ascon-CXOF128. One permutation, Ascon-p[12], rate 8 bytes, little-endian. The initial values are 0x0000080100cc0002, 0x0000080000cc0003 and 0x0000080000cc0004. Hash256 returns 32 bytes. XOF128 and CXOF128 squeeze any non-zero byte length; a shorter squeeze is the prefix of a longer one. CXOF128 absorbs the customization length in bits, then the string, at most 256 bytes, and pads that string before the message. The caller owns the context. final and a failing init wipe it. A zero-length XOF squeeze does not finish the message. With MP_CRYPTO_SCA the public streaming calls stay for public data. The *_secret calls keep the sponge as Boolean shares from the first absorbed byte, use the shared permutation, and open only the digest. No mask entropy fails those calls and does not run the clear sponge. HMAC over these functions is not an approved use of SP 800-232.",
+	specs: {
+		standard: ["NIST SP 800-232"],
+		security: "128 bit",
+		lengths: { digest: "32 (Hash256), 1.. (XOF)", block: "8", customization: "0..256" },
+		random: "mask",
+		failure: "abort",
+	},
+	sca: {
+		status: "masked",
+		note: "Public init, absorb and squeeze are for public data and are not masked. Under MP_CRYPTO_SCA, mp_crypto_ascon_hash256_secret, mp_crypto_ascon_xof128_secret and mp_crypto_ascon_cxof128_secret split the public initial state, absorb customization and message bytes as Boolean shares, and run mp_crypto_ascon_permute_shares (mp_crypto_mask_and64 in the S-box). The digest is the published output and is the only opened value. A missing generator returns FALSE, wipes the shares and does not fall back to the clear sponge. The length of a customization string is public.",
+	},
+	define: "SUPPORT_COMMON_CRYPTO_HASH_ASCON",
+	requires: ["CRYPTO_PERMUTATION_ASCON", "CRYPTO_CT", "CRYPTO_MASK"],
+	sources: ["ascon_hash.c"],
+	headers: ["ascon_hash.h"],
+	headerDir: "crypto",
+	tests: ["test/vec.c", "test/api.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: {},
+}

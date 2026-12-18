@@ -1,0 +1,26 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_MAC_KMAC",
+	label: "KMAC",
+	group: ["crypto", "mac"],
+	pqc: false,
+	description: "NIST SP 800-185 KMAC128, KMAC256, KMACXOF128 and KMACXOF256 over the SHAKE Keccak sponge. The caller owns the context: mp_crypto_kmac128_init() and the matching 256 and XOF inits take a key and an optional customization string S, then mp_crypto_kmac_update() and mp_crypto_kmac_final() with the requested tag length. One-shot helpers take the same arguments. An empty key is refused. S may be empty. When MAC is enabled, the dispatch names are KMAC128 (32-byte tag) and KMAC256 (64-byte tag), matched without case, with an empty S. Other tag lengths use the dedicated API. With MP_CRYPTO_SCA the key and the sponge state stay Boolean shares through masked Keccak. The message and S are public. The tag is unmasked at final because the API publishes it. final_shares() leaves the tag shared. Missing mask entropy fails the call and writes no tag.",
+	specs: {
+		standard: ["NIST SP 800-185"],
+		security: "128 / 256 bit",
+		lengths: { key: "1+", tag: "variable", block: "168 / 136" },
+		random: "none",
+	},
+	sca: {
+		status: "masked",
+		note: "Under MP_CRYPTO_SCA the KMAC key is split a byte at a time and absorbed as Boolean shares into mp_crypto_mask_keccak_*. The sponge state stays shared. The public message, the customization string S, the cSHAKE prefix and the length encodings are absorbed as public bytes. final() unmasks the tag because that buffer is the MAC handed back to the caller. final_shares() writes both shares and does not recombine. Missing mask entropy fails closed with no plain fallback. First order.",
+	},
+	define: "SUPPORT_COMMON_CRYPTO_MAC_KMAC",
+	requires: ["CRYPTO_HASH_SHAKE", "CRYPTO_CT", "CRYPTO_MASK"],
+	sources: ["kmac.c"],
+	headers: ["kmac.h"],
+	headerDir: "crypto",
+	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: { exempt: [] },
+}

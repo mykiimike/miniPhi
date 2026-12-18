@@ -1,0 +1,26 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_PERMUTATION_ASCON",
+	label: "Ascon permutation",
+	group: ["crypto", "permutation"],
+	pqc: false,
+	description: "Ascon-p[1..16] on a 320-bit state, five little-endian 64-bit words (NIST SP 800-232). The round constant is const[16-rounds+i] from Table 5, xored into the low byte of word 2. The 5-bit S-box is the bitsliced circuit (xor, not, and), then the linear layer Sigma0..4. This is the only permutation Ascon-AEAD128, Ascon-Hash256, Ascon-XOF128 and Ascon-CXOF128 use. The clear call is for a public state. With MP_CRYPTO_SCA, mp_crypto_ascon_permute_shares keeps every word as two Boolean shares: linear steps run share by share with a scrub between them, the NOT flips one share, and each AND is mp_crypto_mask_and64. The caller owns the mask generator. A missing state, a missing generator or a round count outside 1..16 returns FALSE and does not write. Round counts other than 8 and 12 are not a parameter set of the standardized modes.",
+	specs: {
+		standard: ["NIST SP 800-232"],
+		security: "permutation",
+		lengths: { state: "40", rounds: "1..16" },
+		random: "mask",
+	},
+	sca: {
+		status: "masked",
+		note: "mp_crypto_ascon_permute_shares keeps the 320-bit state as Boolean shares for every round under MP_CRYPTO_SCA. Constant addition touches share 0 only. The S-box NOT flips share 0. Each AND is mp_crypto_mask_and64, which refreshes its second operand; the first operand is refreshed before the call. Linear diffusion runs on one share, then a scrub, then the other. One share of word 2 is probed per round. The clear permute is only for a public state. The generator belongs to the caller; this function does not start it and does not fall back to the clear permute.",
+	},
+	define: "SUPPORT_COMMON_CRYPTO_PERMUTATION_ASCON",
+	requires: ["CRYPTO_CT", "CRYPTO_MASK"],
+	sources: ["asconp.c"],
+	headers: ["asconp.h"],
+	headerDir: "crypto",
+	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: {},
+}

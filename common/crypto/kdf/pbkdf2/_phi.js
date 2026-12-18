@@ -1,0 +1,31 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_KDF_PBKDF2",
+	label: "PBKDF2",
+	group: ["crypto", "kdf"],
+	pqc: false,
+	description: "PBKDF2 (RFC 8018 / PKCS #5) over HMAC: mp_crypto_pbkdf2(\"SHA256\", password, passwordlen, salt, saltlen, iterations, out, dkLen). Not selected by mp_crypto_kdf(), whose signature has no iteration count; Argon2 is the same. Hash names are SHA1, SHA256, SHA384 and SHA512 when that hash is in the build. An empty password and an empty salt are allowed. iterations is at least 1. dkLen 0 returns 0 and writes nothing. Output is blocks of hLen, last block truncated. dkLen is at most 255 digests, matching HKDF. mp_crypto_pbkdf2_wide() drops that cap. iterations times the block count must not exceed MP_CRYPTO_PBKDF2_WORK_MAX (default 10000000). RFC 6070's 16777216-iteration vector is above that default. The caller owns every buffer. With MP_CRYPTO_SCA the password is the HMAC key and stays masked; U and T stay in shares until the derived key is written. mp_crypto_pbkdf2_shares() and mp_crypto_pbkdf2_wide_shares() can keep T in shares and can take a salt already in shares. Any hash HMAC refuses under MP_CRYPTO_SCA is refused here, with no plain fallback. No entropy returns 0 and writes nothing.",
+	specs: {
+		standard: ["RFC 8018", "RFC 6070", "RFC 7914"],
+		random: "none",
+	},
+	sca: { status: "masked", note: "With MP_CRYPTO_SCA the password enters as the HMAC key. U and T stay in Boolean shares between iterations. mp_crypto_pbkdf2() unmasks the derived key for the caller. mp_crypto_pbkdf2_shares() leaves T in shares when out1 is set, and takes a salt in shares when salt1 is set. SHA-1, SHA-256, SHA-384 and SHA-512 only; any other hash is refused with no plain fallback. No entropy returns 0 and writes nothing." },
+	define: "SUPPORT_COMMON_CRYPTO_KDF_PBKDF2",
+	requires: ["CRYPTO_HASH", "CRYPTO_MAC_HMAC", "CRYPTO_CT", "CRYPTO_MASK"],
+	sources: ["pbkdf2.c"],
+	headers: ["pbkdf2.h"],
+	headerDir: "crypto",
+	settings: [
+		{
+			name: "MP_CRYPTO_PBKDF2_WORK_MAX",
+			label: "PBKDF2 work (iterations times blocks)",
+			description: "Maximum of iterations times the number of hLen blocks. Default 10000000. RFC 7914's 80000-iteration SHA-256 vector needs 160000. RFC 6070's 16777216-iteration vector is refused at the default.",
+			type: "number",
+			default: 10000000,
+			min: 1,
+		},
+	],
+	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: { exempt: [] },
+}

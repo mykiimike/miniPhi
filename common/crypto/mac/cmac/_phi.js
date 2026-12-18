@@ -1,0 +1,26 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_MAC_CMAC",
+	label: "AES-CMAC",
+	group: ["crypto", "mac"],
+	pqc: false,
+	description: "AES-CMAC (NIST SP 800-38B, RFC 4493) over AES-128, AES-192 or AES-256. The key is 16, 24 or 32 bytes, the lengths mp_crypto_aes_init() accepts. The tag is 16 bytes. An empty message is valid. The caller owns the context: mp_crypto_cmac_init(), mp_crypto_cmac_update(), mp_crypto_cmac_final(), mp_crypto_cmac_free(), and the one-shot mp_crypto_cmac(). Subkeys K1 and K2 are derived from AES_K(0). When MAC is enabled, the dispatch name is CMAC, matched without case. With MP_CRYPTO_SCA the AES schedule, L, K1, K2 and the CBC state stay Boolean shares. L = AES_K(0) is produced by mp_crypto_aes_block_shares() and is not opened. The message is public. The tag is unmasked at the end. Missing mask entropy fails the call and writes no tag. Hardware AES follows the AES module.",
+	specs: {
+		standard: ["NIST SP 800-38B", "RFC 4493"],
+		security: "128 / 192 / 256 bit",
+		lengths: { key: "16 / 24 / 32", tag: "16", block: "16" },
+		random: "none",
+	},
+	sca: {
+		status: "masked",
+		note: "Under MP_CRYPTO_SCA the AES key schedule, L = AES_K(0), subkeys K1 and K2, and the CBC chaining value are Boolean shares until the public tag. L is produced by mp_crypto_aes_block_shares() and is not opened. Doubling uses a masked select on the high bit of L. The last-block choice of K1 or K2 uses mp_crypto_mask_select; completeness depends on the public message length. The message is public and is xor-ed into one share. The tag is unmasked at the end. Missing mask entropy fails closed with no plain fallback. Hardware AES follows the AES module (MP_ARCH_AES_SCA). First order.",
+	},
+	define: "SUPPORT_COMMON_CRYPTO_MAC_CMAC",
+	requires: ["CRYPTO_CIPHER_AES", "CRYPTO_CT", "CRYPTO_MASK", "CRYPTO_LOCK"],
+	sources: ["cmac.c"],
+	headers: ["cmac.h"],
+	headerDir: "crypto",
+	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: { exempt: [] },
+}

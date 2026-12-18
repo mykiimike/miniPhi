@@ -1,0 +1,27 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_MODE_ISAP",
+	label: "ISAP",
+	group: ["crypto", "mode"],
+	pqc: false,
+	description: "ISAP v2.0, NIST LWC finalist. Primary recommendation ISAP-A-128a: Ascon-p, 16-byte key, 16-byte nonce, 16-byte tag, hash rate 8 bytes, re-keying rate 1 bit, rounds 12/1/6/12. ISAP-A-128 is the same code with rounds 12/12/12/12. The Ascon state is big-endian, as in the ISAP specification. Keccak ISAP-K is not implemented. Decryption writes plaintext only after the tag matches, so a mismatch leaves the output buffer untouched. With MP_CRYPTO_SCA the long-term key and the secret state stay Boolean shares through the shared masked Ascon permutation. A seal opens the ciphertext and the tag. Verification opens the accept bit. Plaintext is opened only on the second pass, after the tag matches. No mask entropy fails the call and does not run the clear permutation.",
+	specs: {
+		standard: ["ISAP v2.0", "NIST LWC"],
+		security: "128 bit",
+		lengths: { key: "16", nonce: "16", tag: "16", rate: "8" },
+		random: "nonce",
+		failure: "abort",
+	},
+	sca: {
+		status: "masked",
+		note: "Under MP_CRYPTO_SCA the long-term key is split byte by byte and the 320-bit state stays in Boolean shares. Ascon-p uses mp_crypto_ascon_permute_shares, whose S-box AND is mp_crypto_mask_and64. Public nonce, IV, associated data, ciphertext, padding, domain separation and the re-keying bits enter share 0. Session keys squeezed from IsapRk stay in shares. Opening a published word masks off every byte the call does not return and only then combines the shares. Verification keeps the tag in shares, compares with masked ORs, and opens the accept bit. Decryption's first pass does not open plaintext; a match runs a second pass that xors ciphertext into the keystream shares and opens only the plaintext bytes handed to the caller. A missing generator returns FALSE, writes nothing, and does not fall back to the clear mode.",
+	},
+	define: "SUPPORT_COMMON_CRYPTO_MODE_ISAP",
+	requires: ["CRYPTO_PERMUTATION_ASCON", "CRYPTO_CT", "CRYPTO_MASK"],
+	sources: ["isap.c"],
+	headers: ["isap.h"],
+	headerDir: "crypto",
+	tests: ["test/vec.c"],
+	tvla: ["test/tvla.c"],
+	ctlint: { exempt: [] },
+}
