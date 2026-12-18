@@ -1,0 +1,22 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_ECC_PALLAS",
+	label: "Pallas curve",
+	group: ["crypto", "ecc"],
+	pqc: false,
+	description: "Pallas (Pasta) group: short Weierstrass y^2 = x^3 + 5 over p = 0x40000000000000000000000000000000224698fc094cf91b992d30ed00000001, prime order n = 0x40000000000000000000000000000000224698fc0994a8dd8c46eb2100000001, cofactor 1, a = 0, b = 5. The generator is the Zcash point (-1, 2). Field elements and scalars are 32-byte little-endian integers. The compressed encoding is the Zcash repr_P form: 32 bytes, x in the low 255 bits, y mod 2 in bit 255, identity as 32 zero bytes. Coordinates and scalars that are not strictly below the modulus are rejected. Points are Jacobian. A public scalar multiplication is a fixed 256-step ladder (double, mixed add, cmov) and one inversion. Field products go through mp_crypto_bn_mul and mp_crypto_bn_mod. Square roots for decompression use Tonelli-Shanks with quadratic non-residue 5. With MP_CRYPTO_SCA a secret scalar uses k + m*n and a randomly scaled base; missing mask entropy fails the call without writing. The field and the a = 0, b = 5 arithmetic are written so a Vesta module can share them: Vesta's base field is this scalar field.",
+	specs: {
+		standard: ["Zcash Protocol 5.4.9.6", "Pasta"],
+		security: "128 bit",
+		lengths: { field: "32", scalar: "32", point: "32" },
+		random: "secret scalar only",
+	},
+	sca: { status: "blinded", note: "mp_crypto_pallas_mul_secret and mp_crypto_pallas_base_mul_secret under MP_CRYPTO_SCA add a fresh 32-bit multiple of n to the scalar and scale the base by a fresh nonzero field element, then run a fixed 288-step ladder. mp_crypto_mask_start failing returns NO and writes nothing; the plain ladder is a different entry, used for public scalars. Field multiplication is constant time and not masked. First order, algebraic only." },
+	define: "SUPPORT_COMMON_CRYPTO_ECC_PALLAS",
+	sources: ["pallas.c"],
+	headers: ["pallas.h"],
+	headerDir: "crypto",
+	requires: ["CRYPTO_BN", "CRYPTO_LOCK", "CRYPTO_CT", "CRYPTO_MASK"],
+	tests: ["test/vec.c"],
+	ctlint: { exempt: [] },
+}

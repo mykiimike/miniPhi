@@ -1,0 +1,22 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_ECC_RISTRETTO255",
+	label: "Ristretto255",
+	group: ["crypto", "ecc"],
+	pqc: false,
+	description: "Prime-order group ristretto255 (RFC 9496) built from the edwards25519 curve. Decode and encode use the 32-byte canonical encoding and reject a non-canonical integer. Equality, addition and scalar multiplication act on the Edwards representative. Scalars are 32-byte little-endian integers reduced mod L and are not clamped. Element derivation is the RFC 9496 one-way map from 64 bytes. Field arithmetic, point addition and the scalar ladder stay in EDWARDS25519. The scratch is the Edwards workspace pool.",
+	specs: {
+		standard: ["RFC 9496"],
+		security: "128 bit",
+		lengths: { scalar: "32", point: "32", uniform: "64" },
+		random: "mask only",
+	},
+	sca: { status: "blinded", note: "Under MP_CRYPTO_SCA a secret scalar is split into Boolean shares, converted to additive shares mod L with mp_crypto_ed25519_shares_mod, and multiplied with the Edwards blinded path: each share plus a random 32-bit multiple of L, as a fixed 288-bit scalar, on a point scaled by a fresh non-zero field element. Two shares are multiplied in either order and added, so the scalar is not recombined. Base multiplication uses mp_crypto_ed25519_sum_base; an arbitrary point uses mp_crypto_ed25519_sum_point. Missing mask entropy fails closed and writes nothing. Decode, encode, equality, addition, public encodings and public points stay unmasked. The one-way map is constant time on its 64-byte input and is not masked. The caller scalar is clear at the API and is split inside. First order only." },
+	define: "SUPPORT_COMMON_CRYPTO_ECC_RISTRETTO255",
+	sources: ["ristretto255.c"],
+	headers: ["ristretto255.h"],
+	headerDir: "crypto",
+	requires: ["CRYPTO_ECC_EDWARDS_ED25519", "CRYPTO_LOCK", "CRYPTO_CT", "CRYPTO_MASK"],
+	tests: ["test/vec.c"],
+	ctlint: { exempt: [] },
+}

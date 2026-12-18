@@ -1,0 +1,22 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_ECC_DECAF448",
+	label: "Decaf448",
+	group: ["crypto", "ecc"],
+	pqc: false,
+	description: "Prime-order group decaf448 (RFC 9496) built from the edwards448 curve. Decode and encode use the 56-byte canonical encoding and reject a non-canonical integer. Equality, addition and scalar multiplication act on the Edwards representative. Scalars are 56-byte little-endian integers reduced mod L and are not clamped. Element derivation is the RFC 9496 one-way map from 112 bytes. The canonical generator is twice the Edwards448 base. Field arithmetic, point addition and the scalar ladder stay in EDWARDS448. The scratch is the Edwards workspace pool.",
+	specs: {
+		standard: ["RFC 9496"],
+		security: "224 bit",
+		lengths: { scalar: "56", point: "56", uniform: "112" },
+		random: "mask only",
+	},
+	sca: { status: "blinded", note: "Under MP_CRYPTO_SCA a secret scalar is split into Boolean shares, converted to additive shares mod L with mp_crypto_ed448_shares_mod, and multiplied with the Edwards blinded path: each share plus a random 32-bit multiple of L, as a fixed 512-bit scalar, on a point scaled by a fresh non-zero field element. Two shares are multiplied in either order and added, so the scalar is not recombined. Base multiplication uses the same path on twice the Edwards448 base. Missing mask entropy fails closed and writes nothing. Decode, encode, equality, addition, public encodings and public points stay unmasked. The one-way map is constant time on its 112-byte input and is not masked. The caller scalar is clear at the API and is split inside. First order only." },
+	define: "SUPPORT_COMMON_CRYPTO_ECC_DECAF448",
+	sources: ["decaf448.c"],
+	headers: ["decaf448.h"],
+	headerDir: "crypto",
+	requires: ["CRYPTO_ECC_EDWARDS_ED448", "CRYPTO_LOCK", "CRYPTO_CT", "CRYPTO_MASK"],
+	tests: ["test/vec.c"],
+	ctlint: { exempt: [] },
+}

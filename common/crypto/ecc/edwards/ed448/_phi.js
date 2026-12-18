@@ -1,0 +1,22 @@
+export const phi = {
+	kind: "module",
+	name: "CRYPTO_ECC_EDWARDS_ED448",
+	label: "Ed448 curve",
+	group: ["crypto", "ecc"],
+	pqc: false,
+	description: "Twisted Edwards curve of Ed448 (RFC 8032), a = 1, d = -39081, field 2^448 - 2^224 - 1. Fourteen 32-bit limbs, Goldilocks reduction, projective coordinates. A scalar multiplication is a fixed 456-step ladder. Limb products go through mp_ct_mul. Scalars mod L use the bignum, and a digest wider than 2L is reduced with mp_crypto_bn_mod. The scratch is a pool of MP_CRYPTO_ED448_SLOTS workspaces, the same setting as the Ed448 signature. The signature and the key layout stay in ED448.",
+	specs: {
+		standard: ["RFC 8032", "RFC 7748"],
+		security: "224 bit",
+		lengths: { scalar: "57", point: "57" },
+		random: "mask only",
+	},
+	sca: { status: "blinded", note: "Under MP_CRYPTO_SCA a base multiplication is one additive share plus a random 32-bit multiple of L, as a fixed 512-bit scalar, on a base scaled by a fresh non-zero field element. Two shares are multiplied in either order and added, so the scalar is not recombined. mp_crypto_ed448_shares_mod turns Boolean shares below 2^448 into additive shares mod L with mp_crypto_mask_b2a_wide and subtracts the public offset from one share. A 912-bit digest is wider than one b2a_wide call, so it is split into two 456-bit halves, each reduced with mp_crypto_bn_mod, and the public offset 2^520 + 2^976 mod L is subtracted from one share. The caller owns the mask generator and fails closed when it does not start. Verification uses the unmasked ladder. First order only." },
+	define: "SUPPORT_COMMON_CRYPTO_ECC_EDWARDS_ED448",
+	sources: ["ed448.c"],
+	headers: ["edwards448.h"],
+	headerDir: "crypto",
+	requires: ["CRYPTO_BN", "CRYPTO_LOCK", "CRYPTO_CT", "CRYPTO_MASK"],
+	tests: ["test/base.c"],
+	ctlint: { exempt: [] },
+}
