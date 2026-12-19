@@ -110,8 +110,8 @@ void mp_cpu_pend(int cpu) {
 void mp_cpu_idle(void) {
 }
 
-#include "../../../task/task.c"
-#include "../../../task/sched/preempt.c"
+#include <system/task/task.c>
+#include <system/task/sched/preempt.c>
 #include "../../lock/lock.c"
 #include "../../ct/ct.c"
 #include "../../hash/sha256/sha256.c"

@@ -19,10 +19,10 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 /* Host test of the running generator on the die-sensor path: no draw
- * before the seed, a stuck converter is refused, the seed warns once, and
- * two pthreads on distinct cpu ids draw without ever sharing an output.
- * The host interrupt mask is a no-op; this does not prove same-core
- * exclusion. Not linked into the firmware. */
+ * before the seed, a stuck or flat converter is refused, the seed warns
+ * once, and two pthreads on distinct cpu ids draw without ever sharing an
+ * output. The host interrupt mask is a no-op; this does not prove
+ * same-core exclusion. Not linked into the firmware. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +61,8 @@ static inline void mp_interrupt_enable(void) { }
 
 static int printed;
 static int stuck;
+static int flat;
+static unsigned int flatN;
 static uint32_t noise = 0x2545F491u;
 static __thread int _cpu;
 
@@ -73,6 +75,8 @@ int mp_adc_convert(int channel) {
 	(void)channel;
 	if(stuck)
 		return(0x123);
+	if(flat)
+		return((int)((flatN++ & 1) ? 0x100 : 0x1FF));
 	noise ^= noise << 13;
 	noise ^= noise >> 17;
 	noise ^= noise << 5;
@@ -100,8 +104,8 @@ void mp_cpu_pend(int cpu) {
 void mp_cpu_idle(void) {
 }
 
-#include "../../../task/task.c"
-#include "../../../task/sched/preempt.c"
+#include <system/task/task.c>
+#include <system/task/sched/preempt.c>
 #include "../../lock/lock.c"
 #include "../../ct/ct.c"
 #include "../../hash/sha256/sha256.c"
@@ -146,11 +150,22 @@ int main(void) {
 		return(host_fail("rng drew before the seed"));
 
 	stuck = 1;
+	printed = 0;
 	_mp_crypto_rng_wake(_mp_crypto_rng_task);
 	if(_mp_crypto_rng_ready == YES || mp_crypto_rng_bytes(buf, sizeof(buf)) != FALSE)
 		return(host_fail("rng seeded from a stuck converter"));
+	if(printed != 1)
+		return(host_fail("rng stuck message"));
 
 	stuck = 0;
+	flat = 1;
+	_mp_crypto_rng_wake(_mp_crypto_rng_task);
+	if(_mp_crypto_rng_ready == YES || mp_crypto_rng_bytes(buf, sizeof(buf)) != FALSE)
+		return(host_fail("rng seeded from a flat converter"));
+	if(printed != 1)
+		return(host_fail("rng flat warned twice"));
+	flat = 0;
+
 	printed = 0;
 	_mp_crypto_rng_wake(_mp_crypto_rng_task);
 	if(_mp_crypto_rng_ready != YES || printed != 1)
@@ -166,7 +181,8 @@ int main(void) {
 	pthread_join(t1, NULL);
 	if(refused)
 		return(host_fail("rng refused a draw"));
-	if(_mp_crypto_depth != 0 || _mp_crypto_owner != NULL)
+	if(_mp_crypto_rng_pool_slots[0].depth != 0 || _mp_crypto_rng_pool_slots[0].owner != NULL
+		|| _mp_crypto_global_slots[0].depth != 0)
 		return(host_fail("rng lock left held"));
 	if(_mp_crypto_rng_draws != 2ul * DRAWS)
 		return(host_fail("rng lost a draw count"));

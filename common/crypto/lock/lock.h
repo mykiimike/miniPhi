@@ -43,10 +43,50 @@
 
 	typedef mp_task_lock_t mp_crypto_lock_t;
 
+	/**
+	 * One workspace of a pool. owner is the task, or the core outside a
+	 * callback; depth counts the recursive takes of that owner.
+	 */
+	typedef struct {
+		void *owner;
+		unsigned int depth;
+	} mp_crypto_slot_t;
+
+	/**
+	 * N workspaces of one resource. A caller holds at most one slot of a
+	 * pool; a second take by the same owner returns that slot. With every
+	 * slot held by others, a caller on another core waits. On one core the
+	 * ceiling already keeps every other crypto caller off the core, so
+	 * there is no wait to make. Pools are taken in a fixed order (module,
+	 * curve, bignum, RNG, HSM, engine) so two cores cannot hold them crosswise.
+	 */
+	typedef struct {
+		mp_crypto_slot_t *slot;
+		unsigned int count;
+	} mp_crypto_pool_t;
+
+	/** Static storage for a pool of n slots. n is at least 1. */
+	#define MP_CRYPTO_POOL(name, n) \
+		static mp_crypto_slot_t name##_slots[(n)]; \
+		static mp_crypto_pool_t name = { name##_slots, (n) }
+
 	/** @} */
 
 	mp_crypto_lock_t mp_crypto_lock(void);
 	void mp_crypto_unlock(mp_crypto_lock_t key);
+
+	/**
+	 * Takes a slot of pool at the crypto ceiling and stores its index in
+	 * *index. Never fails: a full pool on another core is waited on.
+	 */
+	mp_crypto_lock_t mp_crypto_pool_take(mp_crypto_pool_t *pool, unsigned int *index);
+	void mp_crypto_pool_give(mp_crypto_pool_t *pool, unsigned int index, mp_crypto_lock_t key);
+	/** The slot this caller holds in pool, or -1. */
+	int mp_crypto_pool_mine(const mp_crypto_pool_t *pool);
+
+	/** The hardware engines of the arch. Innermost: nothing inside takes a pool. */
+	mp_crypto_lock_t mp_crypto_engine_lock(void);
+	void mp_crypto_engine_unlock(mp_crypto_lock_t key);
 
 #endif
 #endif

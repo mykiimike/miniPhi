@@ -67,6 +67,13 @@
 	 * FALSE when a reseed is due, size is 0 or too big, or ctx is not started; out is then unchanged.
 	 */
 	mp_ret_t mp_crypto_hmac_drbg_generate(mp_crypto_hmac_drbg_t *ctx, void *out, unsigned int size, const void *additional, unsigned int addlen);
+	/**
+	 * Extended generate: also returns the unconsumed tail of the last V before
+	 * the final Update. tail and tail_len are both NULL or both provided; tail
+	 * must hold MP_CRYPTO_HASH_SIZE_MAX bytes. *tail_len is zero on entry and
+	 * on failure, and at most digest_size - 1 on success.
+	 */
+	mp_ret_t mp_crypto_hmac_drbg_generate_ex(mp_crypto_hmac_drbg_t *ctx, void *out, unsigned int size, const void *additional, unsigned int addlen, uint8_t *tail, unsigned int *tail_len);
 	/** wipes the context, the key with it */
 	void mp_crypto_hmac_drbg_free(mp_crypto_hmac_drbg_t *ctx);
 

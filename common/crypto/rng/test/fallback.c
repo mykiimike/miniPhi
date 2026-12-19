@@ -18,10 +18,9 @@
  *                                                                         *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
-/* Host test of the generator with an HSM in the build: a working block
- * seeds without the ADC warning; a refusing block falls back to the die
- * sensors with one warning, and the draws work. Not linked into the
- * firmware. */
+/* Host test of the source combiner: a working HSM and healthy ADC are
+ * combined without warning; a refusing HSM leaves the ADC source with one
+ * warning, and the draws work. Not linked into the firmware. */
 
 #include <stdio.h>
 #include <stdint.h>
@@ -66,7 +65,7 @@ static uint32_t noise = 0x2545F491u;
 
 void test_printk(const char *fmt, ...) {
 	printed++;
-	if(strstr(fmt, "seeded from ADC"))
+	if(strstr(fmt, "seeded from fallback"))
 		adcWarn++;
 	snprintf(said, sizeof(said), "%s", fmt);
 }
@@ -116,8 +115,8 @@ void mp_cpu_pend(int cpu) {
 void mp_cpu_idle(void) {
 }
 
-#include "../../../task/task.c"
-#include "../../../task/sched/preempt.c"
+#include <system/task/task.c>
+#include <system/task/sched/preempt.c>
 #include "../../lock/lock.c"
 #include "../../ct/ct.c"
 #include "../../hash/sha256/sha256.c"
@@ -137,18 +136,24 @@ int main(void) {
 
 	mp_crypto_rng_start(&kernel);
 	_mp_crypto_rng_wake(_mp_crypto_rng_task);
-	if(_mp_crypto_rng_ready != YES || printed != 0 || adcReads != 0)
-		return(host_fail("rng hsm seed"));
+	if(_mp_crypto_rng_ready != YES || printed != 0 || adcReads == 0)
+		return(host_fail("rng combined seed"));
+	if(_mp_crypto_rng_usedSources != (_MP_CRYPTO_RNG_SOURCE_HSM | _MP_CRYPTO_RNG_SOURCE_ADC) || _mp_crypto_rng_failedSources != 0)
+		return(host_fail("rng combined sources"));
 	if(mp_crypto_rng_bytes(a, sizeof(a)) != TRUE)
 		return(host_fail("rng hsm draw"));
 	mp_crypto_rng_stop();
 
 	refuse = 1;
 	printed = 0;
+	adcWarn = 0;
+	adcReads = 0;
 	mp_crypto_rng_start(&kernel);
 	_mp_crypto_rng_wake(_mp_crypto_rng_task);
 	if(_mp_crypto_rng_ready != YES || adcReads == 0)
 		return(host_fail("rng fallback seed"));
+	if(_mp_crypto_rng_usedSources != _MP_CRYPTO_RNG_SOURCE_ADC || _mp_crypto_rng_failedSources != _MP_CRYPTO_RNG_SOURCE_HSM)
+		return(host_fail("rng fallback sources"));
 	if(adcWarn != 1 || !strstr(said, "HSM refused"))
 		return(host_fail("rng fallback warning"));
 	_mp_crypto_rng_wake(_mp_crypto_rng_task);

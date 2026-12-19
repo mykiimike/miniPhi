@@ -42,9 +42,12 @@
 static inline void mp_interrupt_enable(void) { }
 
 #include "../lock.h"
-#include "../../../task/task.c"
-#include "../../../task/sched/preempt.c"
+#include <system/task/task.c>
+#include <system/task/sched/preempt.c>
 #include "../lock.c"
+
+#define _mp_crypto_owner (_mp_crypto_global_slots[0].owner)
+#define _mp_crypto_depth (_mp_crypto_global_slots[0].depth)
 
 static int failed;
 static int warned;

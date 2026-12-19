@@ -30,8 +30,9 @@
 	/** @} */
 
 	/**
-	 * Fills out with size bytes from the accelerator.
-	 * FALSE when size is empty, the accelerator refuses or a health test fails; out is then wiped.
+	 * Fills out with size bytes from the accelerator behind a dedicated lock.
+	 * FALSE when size is empty, the accelerator refuses, a health test fails,
+	 * or three failures occurred within the last eight reads; out is then wiped.
 	 * This seeds a DRBG. Application random bytes come from mp_crypto_rng_bytes().
 	 */
 	mp_ret_t mp_crypto_hsm_entropy(void *out, unsigned int size);

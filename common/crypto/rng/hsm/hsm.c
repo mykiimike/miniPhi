@@ -43,6 +43,9 @@ repetition count cutoff is 1 + ceil(20 / H) = 21, and the adaptive
 proportion cutoff over a window of 512 is the binomial quantile, 311.
 The tests have no branch on the samples. They catch a stuck or strongly
 biased block. They do not make the block a validated entropy source.
+A dedicated pool serializes the tests and the accelerator state. Three
+failures within the last eight public read attempts latch the source off;
+a success does not erase older failures from that window.
 
 @{
 */
@@ -52,11 +55,15 @@ biased block. They do not make the block a validated entropy source.
 #define _HSM_APT 311u
 #define _HSM_STARTUP 1024u
 #define _HSM_LATCH 3
+#define _HSM_WINDOW 8
+
+MP_CRYPTO_POOL(_mp_crypto_hsm_pool, 1);
 
 static uint32_t _rctLast, _rctRun;
 static uint32_t _aptFirst, _aptHits, _aptSeen;
 static mp_bool_t _started;
-static int _failures;
+static uint8_t _failureWindow[_HSM_WINDOW];
+static unsigned int _failureIndex, _failureSamples, _failureCount;
 
 /* 1 when a byte fails. The state runs across reads, as the tests require. */
 static uint32_t _mp_crypto_hsm_health(const uint8_t *bytes, unsigned int size) {
@@ -90,6 +97,19 @@ static void _mp_crypto_hsm_reset(void) {
 	_aptSeen = 0;
 }
 
+/* Record one public read outcome. The window retains both successes and
+ * failures, so intermittent failures accumulate instead of being reset by
+ * an isolated success. */
+static void _mp_crypto_hsm_record(int failed) {
+	if(_failureSamples == _HSM_WINDOW)
+		_failureCount -= _failureWindow[_failureIndex];
+	else
+		_failureSamples++;
+	_failureWindow[_failureIndex] = (uint8_t)failed;
+	_failureIndex = (_failureIndex + 1u) & (_HSM_WINDOW - 1u);
+	_failureCount += (unsigned int)failed;
+}
+
 /* one accelerator read and the tests over it */
 static mp_ret_t _mp_crypto_hsm_read(uint8_t *out, unsigned int size) {
 	uint32_t bad;
@@ -98,9 +118,8 @@ static mp_ret_t _mp_crypto_hsm_read(uint8_t *out, unsigned int size) {
 		static mp_bool_t said;
 
 		mp_crypto_wipe(out, size);
-		if(said == NO) {
+		if(__atomic_exchange_n(&said, YES, __ATOMIC_RELAXED) == NO) {
 			mp_printk("HSM: accelerator refused the read");
-			said = YES;
 		}
 		return(FALSE);
 	}
@@ -130,40 +149,44 @@ static mp_ret_t _mp_crypto_hsm_startup(void) {
 /**
  * @brief Read entropy from the accelerator
  *
- * Three failed reads in a row, start-up included, latch the block off
- * until the next reset: the source is then broken, not unlucky.
+ * Three failures within the last eight public read attempts, start-up
+ * included, latch the block off until the next reset. The dedicated pool
+ * protects the health tests, the startup flag and the failure window.
  *
  * @param[out] out Buffer of size bytes
  * @param[in] size Number of bytes
  * @return FALSE when size is empty, the accelerator refuses or a health test fails; out is then wiped
  */
 mp_ret_t mp_crypto_hsm_entropy(void *out, unsigned int size) {
+	mp_crypto_lock_t key;
+	unsigned int slot;
 	mp_ret_t ok;
 
 	if(!out || !size)
 		return(FALSE);
-	if(_failures >= _HSM_LATCH) {
+	key = mp_crypto_pool_take(&_mp_crypto_hsm_pool, &slot);
+	if(_failureCount >= _HSM_LATCH) {
 		mp_crypto_wipe(out, size);
-		return(FALSE);
+		ok = FALSE;
 	}
-	if(_started == NO) {
-		ok = _mp_crypto_hsm_startup();
+	else {
+		if(_started == NO) {
+			ok = _mp_crypto_hsm_startup();
+			if(ok == TRUE)
+				_started = YES;
+		}
+		else
+			ok = TRUE;
 		if(ok == TRUE)
-			_started = YES;
+			ok = _mp_crypto_hsm_read(out, size);
+		else
+			mp_crypto_wipe(out, size);
+		_mp_crypto_hsm_record(ok == TRUE ? 0 : 1);
+		if(ok != TRUE && _failureCount == _HSM_LATCH)
+			mp_printk("HSM: %d failures in the last %d reads, the source is off until reset", _HSM_LATCH, _HSM_WINDOW);
 	}
-	else
-		ok = TRUE;
-	if(ok == TRUE)
-		ok = _mp_crypto_hsm_read(out, size);
-	else
-		mp_crypto_wipe(out, size);
-	if(ok == TRUE) {
-		_failures = 0;
-		return(TRUE);
-	}
-	if(++_failures == _HSM_LATCH)
-		mp_printk("HSM: health tests failed %d times, the source is off until reset", _HSM_LATCH);
-	return(FALSE);
+	mp_crypto_pool_give(&_mp_crypto_hsm_pool, slot, key);
+	return(ok);
 }
 
 /**@}*/

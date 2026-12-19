@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "HMAC_DRBG",
+	name: "CRYPTO_RNG_HMAC_DRBG",
 	label: "HMAC-DRBG",
 	group: ["crypto", "rng"],
 	pqc: false,
@@ -9,12 +9,22 @@ export const phi = {
 		standard: ["NIST SP 800-90A", "ECCG ACM v2"],
 		random: "coins",
 	},
+	doc: {
+		id: "crypto.rng.hmac-drbg",
+		title: "HMAC-DRBG",
+		pages: [
+			{ id: "overview", title: "Overview", file: "../docs/hmac-drbg.md" },
+			{ id: "config", title: "Configuration", generate: "config" },
+			{ id: "api", title: "API reference", generate: "api" },
+			{ id: "dependencies", title: "Dependencies", generate: "dependencies" },
+		],
+	},
 	sca: { status: "none", note: "the state is updated after every draw: no fixed secret meets many known inputs" },
 	define: "SUPPORT_COMMON_CRYPTO_RNG_HMAC_DRBG",
 	sources: ["hmac_drbg.c"],
 	headers: ["hmac_drbg.h"],
 	headerDir: "crypto",
-	requires: ["HMAC", "CT"],
+	requires: ["CRYPTO_MAC_HMAC", "CRYPTO_CT"],
 	tests: ["test/vec.c"],
 	ctlint: {},
 }

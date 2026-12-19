@@ -36,8 +36,8 @@
 
 #include <mp.h>
 #include "../lock.h"
-#include "../../../task/task.c"
-#include "../../../task/sched/preempt.c"
+#include <system/task/task.c>
+#include <system/task/sched/preempt.c>
 #include "../lock.c"
 
 static int failed;

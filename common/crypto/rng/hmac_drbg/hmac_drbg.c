@@ -67,9 +67,8 @@ static mp_ret_t _mp_crypto_hmac_drbg_hsm(uint8_t *out, unsigned int size) {
 
 	(void)out;
 	(void)size;
-	if(said == NO) {
+	if(__atomic_exchange_n(&said, YES, __ATOMIC_RELAXED) == NO) {
 		mp_printk("HMAC-DRBG: this build has no HSM accelerator");
-		said = YES;
 	}
 	return(FALSE);
 #endif
@@ -150,7 +149,7 @@ static void _mp_crypto_hmac_drbg_update(mp_crypto_hmac_drbg_t *ctx, const struct
  * @brief Seed a generator
  *
  * @param[in] ctx Context, owned by the caller
- * @param[in] hash Name of the hash, as mp_crypto_hash_find() takes it
+ * @param[in] hash Name of a hash whose digest fits its HMAC block
  * @param[in] entropy Entropy bytes, or NULL to read the HSM
  * @param[in] entropylen Entropy length; 0 with a NULL pointer reads the HSM
  * @param[in] nonce Nonce, or NULL. With a NULL entropy pointer, a NULL nonce is also read from the HSM
@@ -169,7 +168,9 @@ mp_ret_t mp_crypto_hmac_drbg_init(mp_crypto_hmac_drbg_t *ctx, const char *hash, 
 
 	mp_crypto_wipe(ctx, sizeof(*ctx));
 	algo = mp_crypto_hash_find(hash);
-	if(!algo || !_mp_crypto_hmac_drbg_span_ok(entropy, entropylen) || !_mp_crypto_hmac_drbg_span_ok(nonce, noncelen) || !_mp_crypto_hmac_drbg_span_ok(personal, personlen))
+	if(!algo || algo->size > algo->block || algo->block > MP_CRYPTO_HASH_BLOCK_MAX ||
+		!_mp_crypto_hmac_drbg_span_ok(entropy, entropylen) || !_mp_crypto_hmac_drbg_span_ok(nonce, noncelen) ||
+		!_mp_crypto_hmac_drbg_span_ok(personal, personlen))
 		return(FALSE);
 	if(!entropy) {
 		if(entropylen)
@@ -252,20 +253,26 @@ mp_ret_t mp_crypto_hmac_drbg_reseed(mp_crypto_hmac_drbg_t *ctx, const void *entr
 }
 
 /**
- * @brief Draw random bytes
+ * @brief Draw random bytes and optionally capture the unconsumed tail
  *
  * @param[in] ctx Context
  * @param[out] out Buffer of size bytes
  * @param[in] size 1 to MP_CRYPTO_HMAC_DRBG_MAX
  * @param[in] additional Extra bytes mixed in, or NULL
  * @param[in] addlen Extra length
+ * @param[out] tail Tail of the last V before the final Update, or NULL
+ * @param[out] tail_len Tail length, or NULL; zero when no tail is returned
  * @return FALSE when a reseed is due or the request is empty; out is unchanged
  */
-mp_ret_t mp_crypto_hmac_drbg_generate(mp_crypto_hmac_drbg_t *ctx, void *out, unsigned int size, const void *additional, unsigned int addlen) {
+mp_ret_t mp_crypto_hmac_drbg_generate_ex(mp_crypto_hmac_drbg_t *ctx, void *out, unsigned int size, const void *additional, unsigned int addlen, uint8_t *tail, unsigned int *tail_len) {
 	struct _mp_crypto_hmac_drbg_span span;
 	uint8_t *bytes = out;
 	unsigned int n;
 
+	if(tail_len)
+		*tail_len = 0;
+	if((tail && !tail_len) || (!tail && tail_len))
+		return(FALSE);
 	if(!ctx->algo || !out || !size || size > MP_CRYPTO_HMAC_DRBG_MAX || !_mp_crypto_hmac_drbg_span_ok(additional, addlen))
 		return(FALSE);
 	if(ctx->reseed > MP_CRYPTO_HMAC_DRBG_RESEED)
@@ -282,11 +289,19 @@ mp_ret_t mp_crypto_hmac_drbg_generate(mp_crypto_hmac_drbg_t *ctx, void *out, uns
 		memcpy(bytes, ctx->v, n);
 		bytes += n;
 		size -= n;
+		if(size == 0 && tail && n < ctx->algo->size) {
+			*tail_len = ctx->algo->size - n;
+			memcpy(tail, ctx->v + n, *tail_len);
+		}
 	}
 
 	_mp_crypto_hmac_drbg_update(ctx, &span, span.size ? 1 : 0);
 	ctx->reseed++;
 	return(TRUE);
+}
+
+mp_ret_t mp_crypto_hmac_drbg_generate(mp_crypto_hmac_drbg_t *ctx, void *out, unsigned int size, const void *additional, unsigned int addlen) {
+	return(mp_crypto_hmac_drbg_generate_ex(ctx, out, size, additional, addlen, NULL, NULL));
 }
 
 /**
