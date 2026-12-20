@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "SHA384",
+	name: "CRYPTO_HASH_SHA384",
 	label: "SHA-384",
 	group: ["crypto", "hash"],
 	pqc: false,
@@ -13,7 +13,7 @@ export const phi = {
 	},
 	sca: { status: "none", note: "public input; keyed uses are HMAC and the masked SHA-384 of MASK" },
 	define: "SUPPORT_COMMON_CRYPTO_HASH_SHA384",
-	requires: ["SHA512", "CT"],
+	requires: ["CRYPTO_HASH_SHA512", "CRYPTO_CT"],
 	sources: ["sha384.c"],
 	headers: ["sha384.h"],
 	headerDir: "crypto",

@@ -312,7 +312,7 @@ summary.push(emit("common/crypto/kdf/hkdf/test/vectors_wycheproof.h",
 			})
 		}
 	}
-	summary.push(emit("common/crypto/kem/x25519/test/vectors_wycheproof.h",
+	summary.push(emit("common/crypto/kem/dhkem/x25519/test/vectors_wycheproof.h",
 		"Wycheproof testvectors_v1/x25519_test.json @ " + commit + ".",
 		"x25519", ["priv", "pub", "ss"], rows))
 }
@@ -327,7 +327,7 @@ summary.push(emit("common/crypto/kdf/hkdf/test/vectors_wycheproof.h",
 			})
 		}
 	}
-	summary.push(emit("common/crypto/kem/x448/test/vectors_wycheproof.h",
+	summary.push(emit("common/crypto/kem/dhkem/x448/test/vectors_wycheproof.h",
 		"Wycheproof testvectors_v1/x448_test.json @ " + commit + ".",
 		"x448", ["priv", "pub", "ss"], rows))
 }
@@ -343,7 +343,7 @@ summary.push(emit("common/crypto/kdf/hkdf/test/vectors_wycheproof.h",
 			})
 		}
 	}
-	summary.push(emit("common/crypto/sign/ed25519/test/vectors_wycheproof.h",
+	summary.push(emit("common/crypto/sign/eddsa/ed25519/test/vectors_wycheproof.h",
 		"Wycheproof testvectors_v1/ed25519_test.json @ " + commit + ".",
 		"ed", ["pk", "msg", "sig"], rows))
 }
@@ -361,7 +361,7 @@ summary.push(emit("common/crypto/kdf/hkdf/test/vectors_wycheproof.h",
 			})
 		}
 	}
-	summary.push(emit("common/crypto/sign/ecdsa_p256/test/vectors_wycheproof.h",
+	summary.push(emit("common/crypto/sign/ecdsa/p256/test/vectors_wycheproof.h",
 		"Wycheproof testvectors_v1/ecdsa_secp256r1_sha256_p1363_test.json @ " + commit + ". P1363 r||s, public key x||y.",
 		"ec", ["pk", "msg", "sig"], rows))
 }
@@ -690,15 +690,18 @@ const wraps = {
 	"ccm.h": "mode/ccm/ccm.h",
 	"chacha20_poly1305.h": "mode/chacha20_poly1305/chacha20_poly1305.h",
 	"hmac_drbg.h": "rng/hmac_drbg/hmac_drbg.h",
-	"x25519.h": "kem/x25519/x25519.h",
-	"x448.h": "kem/x448/x448.h",
+	"x25519.h": "kem/dhkem/x25519/x25519.h",
+	"x448.h": "kem/dhkem/x448/x448.h",
+	"curve25519.h": "ecc/montgomery/curve25519/curve25519.h",
+	"curve448.h": "ecc/montgomery/curve448/curve448.h",
 	"mlkem.h": "kem/mlkem/mlkem.h",
 	"frodo.h": "kem/frodo/frodo.h",
 	"hqc.h": "kem/hqc/hqc.h",
 	"rsakem.h": "kem/rsa/rsakem.h",
 	"kem.h": "kem/kem.h",
-	"ed25519.h": "sign/ed25519/ed25519.h",
-	"ecdsa_p256.h": "sign/ecdsa_p256/ecdsa_p256.h",
+	"ed25519.h": "sign/eddsa/ed25519/ed25519.h",
+	"edwards25519.h": "ecc/edwards/ed25519/edwards25519.h",
+	"ecdsa_p256.h": "sign/ecdsa/p256/ecdsa_p256.h",
 	"rsa.h": "sign/rsa/rsa.h",
 	"lms.h": "sign/lms/lms.h",
 	"mldsa.h": "sign/mldsa/mldsa.h",
@@ -993,6 +996,7 @@ selftest("x25519.c", `#include <stdio.h>
 #define SUPPORT_COMMON_CRYPTO_KDF_HKDF
 #define SUPPORT_COMMON_CRYPTO_KEM
 #define SUPPORT_COMMON_CRYPTO_KEM_X25519
+#define SUPPORT_COMMON_CRYPTO_ECC_MONTGOMERY_CURVE25519
 #define SUPPORT_COMMON_CRYPTO_SELFTEST
 #define MP_CRYPTO_SELFTEST_X25519
 #include <mp.h>
@@ -1008,7 +1012,8 @@ selftest("x25519.c", `#include <stdio.h>
 #include "../../mac/hmac/hmac.c"
 #include "../../kdf/hkdf/hkdf.c"
 #include "../../kem/dhkem.c"
-#include "../../kem/x25519/x25519.c"
+#include "../../ecc/montgomery/curve25519/curve25519.c"
+#include "../../kem/dhkem/x25519/x25519.c"
 #include "../kem/x25519.c"
 ${runner("mp_crypto_selftest_x25519", "X25519")}`)
 
@@ -1022,6 +1027,7 @@ selftest("x448.c", `#include <stdio.h>
 #define SUPPORT_COMMON_CRYPTO_KDF_HKDF
 #define SUPPORT_COMMON_CRYPTO_KEM
 #define SUPPORT_COMMON_CRYPTO_KEM_X448
+#define SUPPORT_COMMON_CRYPTO_ECC_MONTGOMERY_CURVE448
 #define SUPPORT_COMMON_CRYPTO_SELFTEST
 #define MP_CRYPTO_SELFTEST_X448
 #include <mp.h>
@@ -1037,7 +1043,8 @@ selftest("x448.c", `#include <stdio.h>
 #include "../../mac/hmac/hmac.c"
 #include "../../kdf/hkdf/hkdf.c"
 #include "../../kem/dhkem.c"
-#include "../../kem/x448/x448.c"
+#include "../../ecc/montgomery/curve448/curve448.c"
+#include "../../kem/dhkem/x448/x448.c"
 #include "../kem/x448.c"
 ${runner("mp_crypto_selftest_x448", "X448")}`)
 

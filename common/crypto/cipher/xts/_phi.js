@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "XTS",
+	name: "CRYPTO_CIPHER_XTS",
 	label: "XTS",
 	group: ["crypto", "cipher"],
 	pqc: false,
@@ -16,7 +16,7 @@ export const phi = {
 	sources: ["xts.c"],
 	headers: ["xts.h"],
 	headerDir: "crypto",
-	requires: ["AES", "CT", "LOCK", "MASK"],
+	requires: ["CRYPTO_CIPHER_AES", "CRYPTO_CT", "CRYPTO_LOCK", "CRYPTO_MASK"],
 	settings: [
 		{
 			name: "MP_CRYPTO_XTS_RAM",

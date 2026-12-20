@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "ARGON2",
+	name: "CRYPTO_KDF_ARGON2",
 	label: "Argon2",
 	group: ["crypto", "kdf"],
 	pqc: false,
@@ -16,7 +16,7 @@ export const phi = {
 		note: "With MP_CRYPTO_SCA, d, i and id run on Boolean shares. H0 uses mp_crypto_blake2b_init_secret: the password and K go through update_secret, the parameters, salt and X through update. H' chains in shares. The matrix is two share arrays. fBlaMka is Goubin Boolean-to-arithmetic mod 2^64, a DOM product of the low halves, times two, arithmetic-to-Boolean, then masked addition. Early intermediates stay shared so they are not a cheap offline dictionary filter. Argon2i addresses come only from the public counters and use the public permutation. Argon2d, and Argon2id from the third slice of the first pass, call _open_ref64() on the first word of the previous block (RFC 9106 section 3.4) and use that 64-bit value as the address. That is the only value opened before the tag. It is not passed through mp_ct_public. There is no oblivious scan. Argon2i is the variant to use under SCA. Argon2id's data-dependent half gives a filter of about half a pass per guess. The raw API recombines the tag into the caller's buffer. mp_crypto_argon2_shares() leaves it shared. PHC verify compares shares to the expected tag and opens only the equality bit. The PIN and password records recombine the raw tag only to feed the fuse HMAC: that record is bound to the fuse key and is useless offline. The PIN or password is also a clear message of both fuse HMACs; that exposure is covered by the fuse engine, not by this masking. A missing generator wipes and does not fall back to the plain compression. A cacheless MCU does not hide the data-dependent address. Host TVLA of one fBlaMka is not a physical assessment.",
 	},
 	define: "SUPPORT_COMMON_CRYPTO_KDF_ARGON2",
-	requires: ["BLAKE2", "CT", "MASK"],
+	requires: ["CRYPTO_HASH_BLAKE2", "CRYPTO_CT", "CRYPTO_MASK"],
 	tvla: ["test/tvla.c"],
 	sources: ["argon2.c"],
 	headers: ["argon2.h"],

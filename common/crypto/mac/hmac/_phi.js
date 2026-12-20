@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "HMAC",
+	name: "CRYPTO_MAC_HMAC",
 	label: "HMAC",
 	group: ["crypto", "mac"],
 	pqc: false,
@@ -14,7 +14,7 @@ export const phi = {
 	sources: ["hmac.c"],
 	headers: ["hmac.h"],
 	headerDir: "crypto",
-	requires: ["HASH", "CT", "LOCK", "MASK"],
+	requires: ["CRYPTO_HASH", "CRYPTO_CT", "CRYPTO_LOCK", "CRYPTO_MASK"],
 	tests: ["test/vec.c"],
 	tvla: ["test/tvla.c"],
 	ctlint: {},

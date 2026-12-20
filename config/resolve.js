@@ -1,6 +1,36 @@
 const identifier = /^[a-z_][a-z0-9_]*$/
 const defineName = /^[A-Za-z_][A-Za-z0-9_]*(=.*)?$/
 
+/* Catalog names are CRYPTO_ plus the directory under common/crypto.
+ * The short id is the accelerator key and the name the page, the self-test
+ * and the algorithm tables share, so MP_ARCH_AES and mp_crypto_selftest("AES") stay. */
+const cryptoFamilies = ["PERMUTATION", "CIPHER", "HASH", "SIGN", "MODE", "KEM", "KDF", "MAC", "RNG", "ECC"]
+const cryptoShort = {
+	CRYPTO_KEM_RSA: "RSAKEM",
+	CRYPTO_KEM_DHKEM_X25519: "X25519",
+	CRYPTO_KEM_DHKEM_X448: "X448",
+	CRYPTO_KEM_DHKEM_P256: "P256",
+	CRYPTO_HASH_ASCON: "ASCON_HASH",
+	CRYPTO_MODE_ASCON: "ASCON_AEAD",
+	CRYPTO_PERMUTATION_ASCON: "ASCONP",
+	CRYPTO_SIGN_EDDSA_ED25519: "ED25519",
+	CRYPTO_ECC_EDWARDS_ED25519: "EDWARDS25519",
+	CRYPTO_ECC_MONTGOMERY_CURVE25519: "CURVE25519",
+	CRYPTO_ECC_MONTGOMERY_CURVE448: "CURVE448",
+}
+
+function cryptoId(name) {
+	if (cryptoShort[name])
+		return cryptoShort[name]
+	if (!name.startsWith("CRYPTO_"))
+		return name
+	const rest = name.slice("CRYPTO_".length)
+	for (const family of cryptoFamilies)
+		if (rest.startsWith(family + "_"))
+			return rest.slice(family.length + 1)
+	return rest
+}
+
 /* p1.2 on MSP430 (numbered ports), pa12 on STM32 (lettered ports) */
 /** pinout.h aliases PHI_<DRIVER>_<RANK> to the devices of a driver, in board order */
 export const deviceRanks = ["first", "second", "third", "fourth"]
@@ -141,9 +171,9 @@ export function analyze(catalog, sel, exists) {
 
 	const kernel = catalog.kernel
 	const modules = new Map(catalog.modules.map((record) => [record.name, record]))
-	/* BLAKE2s and BLAKE2b now share a module; keep saved BLAKE2S selections. */
-	if (modules.has("BLAKE2") && !modules.has("BLAKE2S"))
-		modules.set("BLAKE2S", modules.get("BLAKE2"))
+	/* BLAKE2s and BLAKE2b share CRYPTO_HASH_BLAKE2; keep saved BLAKE2S selections. */
+	if (modules.has("CRYPTO_HASH_BLAKE2") && !modules.has("BLAKE2S"))
+		modules.set("BLAKE2S", modules.get("CRYPTO_HASH_BLAKE2"))
 	const drivers = new Map(catalog.drivers.map((record) => [record.name, record]))
 
 	const driverState = new Map()
@@ -221,7 +251,7 @@ export function analyze(catalog, sel, exists) {
 	for (const record of catalog.modules) {
 		if (!record.data.needsAccelerator)
 			continue
-		if (accelerated[record.name])
+		if (accelerated[cryptoId(record.name)])
 			want(record.name, mcu.label + " accelerator")
 		else if (moduleState.has(record.name))
 			issue("error", "build", record.data.label + " needs an accelerator declared on " + mcu.label + ".")
@@ -230,16 +260,20 @@ export function analyze(catalog, sel, exists) {
 	const activeModules = catalog.modules.filter((record) => moduleState.has(record.name))
 	const activeDrivers = catalog.drivers.filter((record) => driverState.has(record.name))
 
-	/* accelerators: { SHA256: { sources, headers } } on the series; an MCU entry replaces it, null removes it */
+	/* accelerators: { SHA256: { sources, headers } } on the series; an MCU entry replaces it, null removes it.
+	 * The key is the short id, not the CRYPTO_ catalog name. */
 	const accelerators = activeModules
-		.filter((record) => accelerated[record.name])
-		.map((record) => ({
-			module: record.name,
-			label: mcu.label + " " + (record.data.label || record.name) + " accelerator",
-			define: "MP_ARCH_" + record.name,
-			sources: accelerated[record.name].sources || [],
-			headers: accelerated[record.name].headers || [],
-		}))
+		.filter((record) => accelerated[cryptoId(record.name)])
+		.map((record) => {
+			const id = cryptoId(record.name)
+			return {
+				module: record.name,
+				label: mcu.label + " " + (record.data.label || record.name) + " accelerator",
+				define: "MP_ARCH_" + id,
+				sources: accelerated[id].sources || [],
+				headers: accelerated[id].headers || [],
+			}
+		})
 	/* the directory under common/crypto/ is the class: hash, mac, cipher, kdf, rng, sign */
 	const cryptoFamilyLabel = { hash: "Hash", mac: "MAC", cipher: "Cipher", kdf: "KDF", rng: "RNG", sign: "Signature", mode: "Mode", kem: "KEM" }
 	const cryptoFamily = (dir) => {
@@ -255,15 +289,17 @@ export function analyze(catalog, sel, exists) {
 	const crypto = []
 	const cryptoSeen = new Set()
 	for (const record of catalog.modules) {
-		const hardware = !!accelerated[record.name]
+		const id = cryptoId(record.name)
+		const hardware = !!accelerated[id]
 		const built = moduleState.has(record.name)
 		/* common/crypto/<class>/<algorithm>; the class directory itself holds the common API */
 		if (!record.dir.startsWith("common/crypto/") || record.dir.split("/").length < 4 || (!built && !hardware))
 			continue
 		cryptoSeen.add(record.name)
+		cryptoSeen.add(id)
 		const family = cryptoFamily(record.dir)
 		crypto.push({
-			name: record.name,
+			name: id,
 			label: record.data.label || record.name,
 			family: family.name,
 			familyLabel: family.label,
@@ -272,7 +308,7 @@ export function analyze(catalog, sel, exists) {
 		})
 	}
 	for (const [name, spec] of Object.entries(accelerated)) {
-		const record = catalog.modules.find((item) => item.name === name)
+		const record = catalog.modules.find((item) => cryptoId(item.name) === name)
 		/* common/crypto/fuse is the registry, the same depth as the HASH and RNG API directories */
 		if (!spec || cryptoSeen.has(name) || (record && record.dir.startsWith("common/crypto/") && record.dir.split("/").length < 4))
 			continue
@@ -355,7 +391,7 @@ export function analyze(catalog, sel, exists) {
 		const found = settings.find((setting) => setting.name === name)
 		return found ? found.value : undefined
 	}
-	if (moduleState.has("ARGON2") && String(settingValue("MP_CRYPTO_BLAKE2B")) === "0")
+	if (moduleState.has("CRYPTO_KDF_ARGON2") && String(settingValue("MP_CRYPTO_BLAKE2B")) === "0")
 		issue("error", "kernel", "Argon2 requires BLAKE2b.", [{ setting: "MP_CRYPTO_BLAKE2B" }])
 
 	const pins = {}
@@ -615,10 +651,10 @@ export function analyze(catalog, sel, exists) {
 		issue("error", "kernel", "RSA modulus must be a multiple of 64 bits.", [{ setting: "MP_CRYPTO_RSA_BITS" }])
 
 	/* RSA and the post-quantum signature families are mutually exclusive */
-	const pqNames = ["LMS", "SLH", "MLDSA"]
+	const pqNames = ["CRYPTO_SIGN_LMS", "CRYPTO_SIGN_SLH", "CRYPTO_SIGN_MLDSA", "CRYPTO_SIGN_MAYO", "CRYPTO_SIGN_UOV", "CRYPTO_SIGN_FNDSA"]
 	const activePq = pqNames.filter((name) => moduleState.has(name))
-	if (moduleState.has("RSA") && activePq.length)
-		issue("error", "kernel", "RSA and post-quantum signatures (" + activePq.join(", ") + ") are mutually exclusive. Pick one family.", activePq.map((name) => ({ module: name })).concat([{ module: "RSA" }]))
+	if (moduleState.has("CRYPTO_SIGN_RSA") && activePq.length)
+		issue("error", "kernel", "RSA and post-quantum signatures (" + activePq.join(", ") + ") are mutually exclusive. Pick one family.", activePq.map((name) => ({ module: name })).concat([{ module: "CRYPTO_SIGN_RSA" }]))
 
 	const ramItems = settings
 		.filter((setting) => setting.ram && setting.valid)

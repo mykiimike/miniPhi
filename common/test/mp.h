@@ -53,7 +53,7 @@ static inline unsigned long mp_clock_get_speed(void) {
 #ifndef MP_TASK_MAX
 #define MP_TASK_MAX 8
 #endif
-#include <task/task.h>
+#include <system/task/task.h>
 #else
 static unsigned long _mp_test_ticks;
 static inline unsigned long mp_clock_ticks(void) {
@@ -109,7 +109,42 @@ static inline void mp_task_mutex_unlock(mp_cpu_mutex_t *mutex, mp_task_lock_t ke
 #include <list.h>
 #endif
 
-#ifdef SUPPORT_COMMON_DEVICE
+#ifdef SUPPORT_COMMON_PHY
+#include <phy/phy.h>
+#endif
+
+#if defined(MP_HOST_TASK) && defined(SUPPORT_COMMON_PROCESS)
+#ifdef SUPPORT_COMMON_MEM
+#include <mem/mem.h>
+#endif
+#ifdef SUPPORT_COMMON_DOMAIN
+#include <domain/domain.h>
+#endif
+#ifdef SUPPORT_COMMON_USER
+#include <user/user.h>
+#endif
+#ifdef SUPPORT_COMMON_ACCESS
+#include <access/access.h>
+#endif
+#include <process/process.h>
+#ifdef SUPPORT_COMMON_SESSION
+#include <session/session.h>
+#endif
+#ifdef SUPPORT_COMMON_KFLASH
+#include <kflash/kflash.h>
+#endif
+struct mp_kernel_s {
+	mp_task_handler_t tasks;
+	mp_process_t systemProcess;
+	mp_list_t processes;
+#ifdef SUPPORT_COMMON_KFLASH
+	mp_kflash_t kflash;
+#endif
+#ifdef SUPPORT_COMMON_DOMAIN
+	mp_domain_t systemDomain;
+#endif
+};
+#elif defined(SUPPORT_COMMON_DEVICE)
 #include <device/device.h>
 struct mp_kernel_s {
 #ifdef MP_HOST_TASK

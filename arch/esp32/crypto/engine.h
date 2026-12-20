@@ -25,7 +25,8 @@
 
 	/*
 	 * Every module that reaches these engines requires LOCK and CT except HSM,
-	 * which takes no lock; the fallbacks keep it building. The wipe is the
+	 * which takes no lock; the fallbacks keep it building. The engine lock is
+	 * the innermost one: nothing below it draws randomness or takes a pool. The wipe is the
 	 * same barrier as mp_crypto_wipe when CT is absent.
 	 */
 	static inline void mp_arch_crypto_wipe(void *p, size_t size) {
@@ -41,7 +42,7 @@
 
 	static inline unsigned char mp_arch_crypto_lock(void) {
 	#ifdef SUPPORT_COMMON_CRYPTO_LOCK
-		return((unsigned char)mp_crypto_lock());
+		return((unsigned char)mp_crypto_engine_lock());
 	#else
 		return(0);
 	#endif
@@ -49,7 +50,7 @@
 
 	static inline void mp_arch_crypto_unlock(unsigned char key) {
 	#ifdef SUPPORT_COMMON_CRYPTO_LOCK
-		mp_crypto_unlock((mp_crypto_lock_t)key);
+		mp_crypto_engine_unlock((mp_crypto_lock_t)key);
 	#else
 		(void)key;
 	#endif

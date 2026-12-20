@@ -52,9 +52,8 @@ mp_bool_t mp_crypto_fuse_check(const mp_crypto_fuse_t *fuse, unsigned int purpos
 	static mp_bool_t said;
 
 	if(!fuse || fuse->purpose != purpose || mp_arch_fuse_check(fuse->slot, purpose) != YES) {
-		if(said == NO) {
+		if(__atomic_exchange_n(&said, YES, __ATOMIC_RELAXED) == NO) {
 			mp_printk("FUSE: the slot does not have this purpose");
-			said = YES;
 		}
 		return(NO);
 	}

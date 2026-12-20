@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "SHAKE",
+	name: "CRYPTO_HASH_SHAKE",
 	label: "SHA-3 / SHAKE",
 	group: ["crypto", "hash"],
 	pqc: false,
@@ -12,7 +12,7 @@ export const phi = {
 	},
 	sca: { status: "none", note: "public input; secret inputs go through the masked Keccak of MASK" },
 	define: "SUPPORT_COMMON_CRYPTO_HASH_SHAKE",
-	requires: ["CT"],
+	requires: ["CRYPTO_CT"],
 	sources: ["shake.c"],
 	headers: ["shake.h"],
 	headerDir: "crypto",

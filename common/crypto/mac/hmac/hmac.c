@@ -257,7 +257,7 @@ mp_ret_t mp_crypto_hmac_init_shares(mp_crypto_hmac_t *ctx, const char *hash, uin
 	const mp_crypto_hash_algo_t *algo = mp_crypto_hash_find(hash);
 
 	mp_crypto_wipe(ctx, sizeof(*ctx));
-	if(!algo || algo->block > MP_CRYPTO_HASH_BLOCK_MAX)
+	if(!algo || algo->size > algo->block || algo->block > MP_CRYPTO_HASH_BLOCK_MAX)
 		return(FALSE);
 	if(!key1 && !key0)
 		keylen = 0;
@@ -430,7 +430,7 @@ mp_ret_t mp_crypto_hmac_init(mp_crypto_hmac_t *ctx, const char *hash, const void
 	unsigned int n;
 
 	mp_crypto_wipe(ctx, sizeof(*ctx));
-	if(!algo || algo->block > MP_CRYPTO_HASH_BLOCK_MAX)
+	if(!algo || algo->size > algo->block || algo->block > MP_CRYPTO_HASH_BLOCK_MAX)
 		return(FALSE);
 	if(!key)
 		keylen = 0;
@@ -490,9 +490,8 @@ mp_ret_t mp_crypto_hmac_init_fuse(mp_crypto_hmac_t *ctx, const char *hash, const
 	if(mp_crypto_fuse_check(fuse, MP_CRYPTO_FUSE_HMAC) != YES)
 		return(FALSE);
 	if(mp_arch_hmac_fuse_init(&ctx->fuse_gen, fuse->slot) != YES) {
-		if(said == NO) {
+		if(__atomic_exchange_n(&said, YES, __ATOMIC_RELAXED) == NO) {
 			mp_printk("HMAC: the accelerator refused the fuse");
-			said = YES;
 		}
 		return(FALSE);
 	}
@@ -500,9 +499,8 @@ mp_ret_t mp_crypto_hmac_init_fuse(mp_crypto_hmac_t *ctx, const char *hash, const
 	return(TRUE);
 #else
 	(void)fuse;
-	if(said == NO) {
+	if(__atomic_exchange_n(&said, YES, __ATOMIC_RELAXED) == NO) {
 		mp_printk("HMAC: this build has no fuse");
-		said = YES;
 	}
 	return(FALSE);
 #endif
@@ -632,7 +630,7 @@ mp_ret_t mp_crypto_hmac_soft_init(mp_crypto_hmac_t *ctx, const char *hash, const
 	mp_ret_t ok;
 
 	mp_crypto_wipe(ctx, sizeof(*ctx));
-	if(!algo || algo->block > MP_CRYPTO_HASH_BLOCK_MAX)
+	if(!algo || algo->size > algo->block || algo->block > MP_CRYPTO_HASH_BLOCK_MAX)
 		return(FALSE);
 	if(!key)
 		keylen = 0;
@@ -687,7 +685,7 @@ mp_ret_t mp_crypto_hmac_soft_init(mp_crypto_hmac_t *ctx, const char *hash, const
 	unsigned int n;
 
 	mp_crypto_wipe(ctx, sizeof(*ctx));
-	if(!algo || algo->block > MP_CRYPTO_HASH_BLOCK_MAX)
+	if(!algo || algo->size > algo->block || algo->block > MP_CRYPTO_HASH_BLOCK_MAX)
 		return(FALSE);
 	if(!key)
 		keylen = 0;

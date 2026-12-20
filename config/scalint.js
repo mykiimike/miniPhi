@@ -116,7 +116,7 @@ for (const record of modules) {
 			errors++
 		}
 		const req = record.data.requires || []
-		if (!req.includes("MASK")) {
+		if (!req.includes("CRYPTO_MASK")) {
 			console.error(record.name + ": status " + sca.status + " requires MASK")
 			errors++
 		}

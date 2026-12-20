@@ -175,24 +175,41 @@ extern const uint8_t _sysinfo_mldsa_sig[MP_CRYPTO_MLDSA_SIG_SIZE];
 	#undef _SYSINFO_SIGN_PRIV
 	#define _SYSINFO_SIGN_PRIV MP_CRYPTO_ED25519_PRIV
 #endif
+#if defined(SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P384) && (MP_CRYPTO_ECDSA_P384_PRIV > _SYSINFO_SIGN_PRIV)
+	#undef _SYSINFO_SIGN_PRIV
+	#define _SYSINFO_SIGN_PRIV MP_CRYPTO_ECDSA_P384_PRIV
+#endif
 
 static void _sysinfo_sign_test(sysinfo_t *sysinfo, const mp_crypto_sign_algo_t *algo) {
 	static uint8_t priv[_SYSINFO_SIGN_PRIV];
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P384
+	static uint8_t pub[MP_CRYPTO_ECDSA_P384_PUB];
+	static uint8_t sigbuf[MP_CRYPTO_ECDSA_P384_SIG];
+#else
 	static uint8_t pub[64];
 	static uint8_t sigbuf[64];
-	static const uint8_t seed[32] = {
+#endif
+	static const uint8_t seed[] = {
 		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-		17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32
+		17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P384
+		33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+#endif
 	};
 	const char *msg = "miniPhi";
 	unsigned long hz, ms, t0;
 	unsigned int n;
+	unsigned int seedlen = 32;
 	mp_bool_t ok = NO;
 	int vector = 0;
 	int stored = 1;
 
 	mp_tui_label_set(&sysinfo->screen.signInfo, "Key %u/%u, signature %u",
 		algo->privSize, algo->pubSize, algo->sigSize);
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P384
+	if(strcmp(algo->name, "ECDSA_P384") == 0)
+		seedlen = sizeof(seed);
+#endif
 	t0 = mp_clock_ticks();
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_RSA
 	if(strcmp(algo->name, "RSA") == 0) {
@@ -229,7 +246,9 @@ static void _sysinfo_sign_test(sysinfo_t *sysinfo, const mp_crypto_sign_algo_t *
 	}
 	else
 #endif
-	if(mp_crypto_sign_keypair(algo->name, seed, sizeof(seed), priv, pub) == TRUE) {
+	if(algo->privSize <= sizeof(priv) && algo->pubSize <= sizeof(pub) &&
+		algo->sigSize <= sizeof(sigbuf) &&
+		mp_crypto_sign_keypair(algo->name, seed, seedlen, priv, pub) == TRUE) {
 		n = mp_crypto_sign(algo->name, priv, msg, 7, sigbuf);
 		if(n && mp_crypto_sign_verify(algo->name, pub, msg, 7, sigbuf, n) == YES)
 			ok = YES;

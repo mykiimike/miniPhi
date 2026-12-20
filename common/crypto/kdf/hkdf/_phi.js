@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "HKDF",
+	name: "CRYPTO_KDF_HKDF",
 	label: "HKDF",
 	group: ["crypto", "kdf"],
 	pqc: false,
@@ -11,7 +11,7 @@ export const phi = {
 	},
 	sca: { status: "masked", note: "Extract and expand use masked HMAC. The IKM is a masked message. The one-shot PRK stays in shares between the two steps. Extract's PRK and the OKM are unmasked for the caller. No entropy returns 0 and writes nothing." },
 	define: "SUPPORT_COMMON_CRYPTO_KDF_HKDF",
-	requires: ["HASH", "HMAC", "CT", "MASK"],
+	requires: ["CRYPTO_HASH", "CRYPTO_MAC_HMAC", "CRYPTO_CT", "CRYPTO_MASK"],
 	sources: ["hkdf.c"],
 	headers: ["hkdf.h"],
 	headerDir: "crypto",

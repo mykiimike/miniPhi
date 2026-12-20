@@ -27,7 +27,8 @@
 #endif
 
 /*
- * The catalog names this module BLAKE2, so an accelerator is MP_ARCH_BLAKE2.
+ * The catalog name is CRYPTO_HASH_BLAKE2. The accelerator key stays BLAKE2,
+ * so the macro is MP_ARCH_BLAKE2.
  * That block is unkeyed BLAKE2s-256 only. There is no BLAKE2b accelerator.
  * The sources keep the BLAKE2S name so the block cannot be taken for b.
  */

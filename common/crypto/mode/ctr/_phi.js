@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "CTR",
+	name: "CRYPTO_MODE_CTR",
 	label: "CTR",
 	group: ["crypto", "mode"],
 	pqc: false,
@@ -12,7 +12,7 @@ export const phi = {
 	},
 	sca: { status: "masked", note: "Each counter block is a masked AES encryption. The keystream is unmasked at the output and XORed into the data. The counter itself is public. Init fails closed without entropy. First order." },
 	define: "SUPPORT_COMMON_CRYPTO_MODE_CTR",
-	requires: ["MODE", "CT", "MASK"],
+	requires: ["CRYPTO_MODE", "CRYPTO_CT", "CRYPTO_MASK"],
 	sources: ["ctr.c"],
 	headerDir: "crypto",
 	settings: [

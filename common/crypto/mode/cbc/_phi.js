@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "CBC",
+	name: "CRYPTO_MODE_CBC",
 	label: "CBC",
 	group: ["crypto", "mode"],
 	pqc: false,
@@ -12,7 +12,7 @@ export const phi = {
 	},
 	sca: { status: "masked", note: "Encryption XORs the public chaining value into the block and runs the masked cipher. Decryption runs the masked inverse cipher, XORs the public chaining value into one share, and unmasks the plaintext at the output. A block fails closed without entropy. First order." },
 	define: "SUPPORT_COMMON_CRYPTO_MODE_CBC",
-	requires: ["MODE", "CT", "MASK"],
+	requires: ["CRYPTO_MODE", "CRYPTO_CT", "CRYPTO_MASK"],
 	sources: ["cbc.c"],
 	headerDir: "crypto",
 	settings: [

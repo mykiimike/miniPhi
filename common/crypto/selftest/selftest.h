@@ -102,6 +102,9 @@
 	#if defined(MP_CRYPTO_SELFTEST_BLAKE2B) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE2) && MP_CRYPTO_BLAKE2B
 		mp_bool_t mp_crypto_selftest_blake2b(void);
 	#endif
+	#if defined(MP_CRYPTO_SELFTEST_BLAKE3) && defined(SUPPORT_COMMON_CRYPTO_HASH_BLAKE3)
+		mp_bool_t mp_crypto_selftest_blake3(void);
+	#endif
 	#if defined(MP_CRYPTO_SELFTEST_SHAKE) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHAKE)
 		mp_bool_t mp_crypto_selftest_shake(void);
 	#endif
@@ -114,8 +117,92 @@
 	#if defined(MP_CRYPTO_SELFTEST_HKDF) && defined(SUPPORT_COMMON_CRYPTO_KDF_HKDF) && defined(SUPPORT_COMMON_CRYPTO_MAC_HMAC) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256)
 		mp_bool_t mp_crypto_selftest_hkdf(void);
 	#endif
+	#if defined(MP_CRYPTO_SELFTEST_PBKDF2) && defined(SUPPORT_COMMON_CRYPTO_KDF_PBKDF2) && defined(SUPPORT_COMMON_CRYPTO_MAC_HMAC) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256)
+		mp_bool_t mp_crypto_selftest_pbkdf2(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_SCRYPT) && defined(SUPPORT_COMMON_CRYPTO_KDF_SCRYPT) && defined(SUPPORT_COMMON_CRYPTO_KDF_PBKDF2) && defined(SUPPORT_COMMON_CRYPTO_MAC_HMAC) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256)
+		mp_bool_t mp_crypto_selftest_scrypt(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_SP800108) && defined(SUPPORT_COMMON_CRYPTO_KDF_SP800108) && defined(SUPPORT_COMMON_CRYPTO_MAC_HMAC) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA256)
+		mp_bool_t mp_crypto_selftest_sp800108(void);
+	#endif
 	#if defined(MP_CRYPTO_SELFTEST_POLY1305) && defined(SUPPORT_COMMON_CRYPTO_MAC_POLY1305)
 		mp_bool_t mp_crypto_selftest_poly1305(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ASCON_HASH) && defined(SUPPORT_COMMON_CRYPTO_HASH_ASCON)
+		mp_bool_t mp_crypto_selftest_ascon_hash(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ASCON_AEAD) && defined(SUPPORT_COMMON_CRYPTO_MODE_ASCON)
+		mp_bool_t mp_crypto_selftest_ascon_aead(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ISAP) && defined(SUPPORT_COMMON_CRYPTO_MODE_ISAP)
+		mp_bool_t mp_crypto_selftest_isap(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_SM3) && defined(SUPPORT_COMMON_CRYPTO_HASH_SM3)
+		mp_bool_t mp_crypto_selftest_sm3(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_CAMELLIA) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_CAMELLIA)
+		mp_bool_t mp_crypto_selftest_camellia(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_SM4) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_SM4)
+		mp_bool_t mp_crypto_selftest_sm4(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ARIA) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_ARIA)
+		mp_bool_t mp_crypto_selftest_aria(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_TWOFISH) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_TWOFISH)
+		mp_bool_t mp_crypto_selftest_twofish(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_SERPENT) && defined(SUPPORT_COMMON_CRYPTO_CIPHER_SERPENT)
+		mp_bool_t mp_crypto_selftest_serpent(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_SIPHASH) && defined(SUPPORT_COMMON_CRYPTO_MAC_SIPHASH)
+		mp_bool_t mp_crypto_selftest_siphash(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_CMAC) && defined(SUPPORT_COMMON_CRYPTO_MAC_CMAC)
+		mp_bool_t mp_crypto_selftest_cmac(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_KMAC) && defined(SUPPORT_COMMON_CRYPTO_MAC_KMAC)
+		mp_bool_t mp_crypto_selftest_kmac(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ECDSA_P384) && defined(SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P384)
+		mp_bool_t mp_crypto_selftest_ecdsa_p384(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ECDSA_P521) && defined(SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P521)
+		mp_bool_t mp_crypto_selftest_ecdsa_p521(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ECDSA_SECP256K1) && defined(SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_SECP256K1)
+		mp_bool_t mp_crypto_selftest_ecdsa_secp256k1(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ECDSA_BRAINPOOLP256R1) && defined(SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_BRAINPOOLP256R1)
+		mp_bool_t mp_crypto_selftest_ecdsa_brainpoolp256r1(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ECDSA_BRAINPOOLP384R1) && defined(SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_BRAINPOOLP384R1)
+		mp_bool_t mp_crypto_selftest_ecdsa_brainpoolp384r1(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ECDSA_BRAINPOOLP512R1) && defined(SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_BRAINPOOLP512R1)
+		mp_bool_t mp_crypto_selftest_ecdsa_brainpoolp512r1(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_SM2) && defined(SUPPORT_COMMON_CRYPTO_SIGN_SM2)
+		mp_bool_t mp_crypto_selftest_sm2(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_ED448) && defined(SUPPORT_COMMON_CRYPTO_SIGN_EDDSA_ED448)
+		mp_bool_t mp_crypto_selftest_ed448(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_MAYO) && defined(SUPPORT_COMMON_CRYPTO_SIGN_MAYO)
+		mp_bool_t mp_crypto_selftest_mayo(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_UOV) && defined(SUPPORT_COMMON_CRYPTO_SIGN_UOV)
+		mp_bool_t mp_crypto_selftest_uov(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_FNDSA) && defined(SUPPORT_COMMON_CRYPTO_SIGN_FNDSA)
+		mp_bool_t mp_crypto_selftest_fndsa(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_DECAF448) && defined(SUPPORT_COMMON_CRYPTO_ECC_DECAF448)
+		mp_bool_t mp_crypto_selftest_decaf448(void);
+	#endif
+	#if defined(MP_CRYPTO_SELFTEST_BLS12_381) && defined(SUPPORT_COMMON_CRYPTO_ECC_BLS12_381)
+		mp_bool_t mp_crypto_selftest_bls12_381(void);
 	#endif
 	#if defined(MP_CRYPTO_SELFTEST_MLKEM) && defined(SUPPORT_COMMON_CRYPTO_KEM_MLKEM)
 		mp_bool_t mp_crypto_selftest_mlkem(void);
@@ -135,6 +222,10 @@
 	#if defined(MP_CRYPTO_SELFTEST_RSAKEM) && defined(SUPPORT_COMMON_CRYPTO_KEM_RSAKEM) && defined(SUPPORT_COMMON_CRYPTO_SIGN_RSA)
 		mp_bool_t mp_crypto_selftest_rsakem(void);
 	#endif
+	#if defined(MP_CRYPTO_SELFTEST_P256) && defined(SUPPORT_COMMON_CRYPTO_KEM_P256)
+		mp_bool_t mp_crypto_selftest_p256(void);
+	#endif
+
 	#if defined(MP_CRYPTO_SELFTEST_SHA1) && defined(SUPPORT_COMMON_CRYPTO_HASH_SHA1) && defined(MP_ARCH_SHA1)
 		mp_bool_t mp_crypto_selftest_hw_sha1(void);
 	#endif

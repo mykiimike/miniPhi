@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "AES",
+	name: "CRYPTO_CIPHER_AES",
 	label: "AES",
 	group: ["crypto", "cipher"],
 	pqc: false,
@@ -13,7 +13,7 @@ export const phi = {
 	},
 	sca: { status: "masked", note: "Boolean shares of the state and of every round key. SubBytes and InvSubBytes are the Boyar-Peralta circuit (32 ANDs) through mp_crypto_mask_and; ShiftRows, MixColumns and AddRoundKey are share by share, and the schedule's SubWord uses the same circuit. Shares are refreshed at every block. Public input enters as (block, 0) and is refreshed; the public block is unmasked at the end. mp_crypto_aes_block_shares keeps the block masked for GCM, CCM, XTS and CBC decryption. Hardware only with MP_ARCH_AES_SCA. First order; fails closed without entropy." },
 	define: "SUPPORT_COMMON_CRYPTO_CIPHER_AES",
-	requires: ["CT", "LOCK", "MASK"],
+	requires: ["CRYPTO_CT", "CRYPTO_LOCK", "CRYPTO_MASK"],
 	sources: ["aes.c"],
 	headers: ["aes.h"],
 	headerDir: "crypto",

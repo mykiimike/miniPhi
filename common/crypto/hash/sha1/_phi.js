@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "SHA1",
+	name: "CRYPTO_HASH_SHA1",
 	label: "SHA-1",
 	group: ["crypto", "hash"],
 	pqc: false,
@@ -13,7 +13,7 @@ export const phi = {
 	},
 	sca: { status: "none", note: "public input; keyed uses are HMAC" },
 	define: "SUPPORT_COMMON_CRYPTO_HASH_SHA1",
-	requires: ["CT", "LOCK"],
+	requires: ["CRYPTO_CT", "CRYPTO_LOCK"],
 	sources: ["sha1.c"],
 	headers: ["sha1.h"],
 	headerDir: "crypto",

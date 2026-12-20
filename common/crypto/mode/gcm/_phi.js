@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "GCM",
+	name: "CRYPTO_MODE_GCM",
 	label: "GCM",
 	group: ["crypto", "mode"],
 	pqc: false,
@@ -12,7 +12,7 @@ export const phi = {
 	},
 	sca: { status: "masked", note: "H = E_K(0) and the running GHASH value Y are two Boolean shares. GF(2^128) multiplication of two shared operands is ISW: the four products, with the cross terms blinded by mp_crypto_mask_fill. Public blocks are XORed into one share of Y. The tag is unmasked at the end. E_K(J0) is a masked block. CTR keystream is unmasked before the XOR into the payload. Fails closed without entropy on seal and open. First order." },
 	define: "SUPPORT_COMMON_CRYPTO_MODE_GCM",
-	requires: ["MODE", "CT", "MASK"],
+	requires: ["CRYPTO_MODE", "CRYPTO_CT", "CRYPTO_MASK"],
 	sources: ["gcm.c"],
 	headerDir: "crypto",
 	settings: [

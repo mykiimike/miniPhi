@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "CCM",
+	name: "CRYPTO_MODE_CCM",
 	label: "AES-CCM",
 	group: ["crypto", "mode"],
 	pqc: false,
@@ -16,7 +16,7 @@ export const phi = {
 	sources: ["ccm.c"],
 	headers: ["ccm.h"],
 	headerDir: "crypto",
-	requires: ["CIPHER", "AES", "CT", "MASK"],
+	requires: ["CRYPTO_CIPHER", "CRYPTO_CIPHER_AES", "CRYPTO_CT", "CRYPTO_MASK"],
 	settings: [
 		{
 			name: "MP_CRYPTO_CCM_RAM",

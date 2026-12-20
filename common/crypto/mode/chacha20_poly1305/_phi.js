@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "CHACHA20_POLY1305",
+	name: "CRYPTO_MODE_CHACHA20_POLY1305",
 	label: "ChaCha20-Poly1305",
 	group: ["crypto", "mode"],
 	pqc: false,
@@ -20,7 +20,7 @@ export const phi = {
 	sources: ["chacha20_poly1305.c"],
 	headers: ["chacha20_poly1305.h"],
 	headerDir: "crypto",
-	requires: ["CHACHA20", "POLY1305", "CT", "MASK"],
+	requires: ["CRYPTO_CIPHER_CHACHA20", "CRYPTO_MAC_POLY1305", "CRYPTO_CT", "CRYPTO_MASK"],
 	settings: [
 		{
 			name: "MP_CRYPTO_CHACHA20_POLY1305_RAM",

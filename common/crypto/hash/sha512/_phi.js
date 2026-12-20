@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "SHA512",
+	name: "CRYPTO_HASH_SHA512",
 	label: "SHA-512",
 	group: ["crypto", "hash"],
 	pqc: false,
@@ -13,7 +13,7 @@ export const phi = {
 	},
 	sca: { status: "none", note: "public input; keyed uses are HMAC and the masked SHA-512 of MASK" },
 	define: "SUPPORT_COMMON_CRYPTO_HASH_SHA512",
-	requires: ["CT"],
+	requires: ["CRYPTO_CT"],
 	sources: ["sha512.c"],
 	headers: ["sha512.h"],
 	headerDir: "crypto",

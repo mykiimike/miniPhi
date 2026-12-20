@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "POLY1305",
+	name: "CRYPTO_MAC_POLY1305",
 	label: "Poly1305",
 	group: ["crypto", "mac"],
 	pqc: false,
@@ -13,7 +13,7 @@ export const phi = {
 	},
 	sca: { status: "none", note: "one-time key: a key is never used on two messages, so there is nothing to average" },
 	define: "SUPPORT_COMMON_CRYPTO_MAC_POLY1305",
-	requires: ["CT"],
+	requires: ["CRYPTO_CT"],
 	sources: ["poly1305.c"],
 	headers: ["poly1305.h"],
 	headerDir: "crypto",

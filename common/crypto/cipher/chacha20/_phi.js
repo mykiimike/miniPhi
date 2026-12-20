@@ -1,6 +1,6 @@
 export const phi = {
 	kind: "module",
-	name: "CHACHA20",
+	name: "CRYPTO_CIPHER_CHACHA20",
 	label: "ChaCha20",
 	group: ["crypto", "cipher"],
 	pqc: false,
@@ -16,7 +16,7 @@ export const phi = {
 		note: "Key words and the 16-word state are Boolean shares through all 20 rounds. Each 32-bit addition is mp_crypto_mask_add; xor and rotations run share by share. Counter, nonce and constants enter as (word, 0). The key is stored as shares and refreshed on every update and on every block. The keystream is recombined only in the xor that writes the caller's buffer.",
 	},
 	define: "SUPPORT_COMMON_CRYPTO_CIPHER_CHACHA20",
-	requires: ["CT", "MASK"],
+	requires: ["CRYPTO_CT", "CRYPTO_MASK"],
 	sources: ["chacha20.c"],
 	headers: ["chacha20.h"],
 	headerDir: "crypto",
