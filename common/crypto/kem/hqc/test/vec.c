@@ -53,7 +53,7 @@ void test_printk(const char *fmt, ...) {
 #include "../../../ct/ct.c"
 #include "../../../hash/shake/shake.c"
 #ifdef MP_CRYPTO_SCA
-/* Observe the crypto lock through the host's no-op task lock. */
+/* Observe the workspace take through the host's no-op task lock. */
 static unsigned _hqc_lock_calls, _hqc_unlock_calls;
 #undef mp_task_lock
 #undef mp_task_unlock
@@ -76,6 +76,170 @@ static int _all_bytes(const uint8_t *buf, unsigned n, uint8_t val) {
 	return(1);
 }
 
+static uint8_t _slab[MP_CRYPTO_HQC_CT + MP_CRYPTO_HQC_PUB + MP_CRYPTO_HQC_PRIV + 32u];
+
+static int _slab_set(void) {
+	memset(_slab, 0xa5, sizeof(_slab));
+	return(1);
+}
+
+static int _slab_ok(void) {
+	return(_all_bytes(_slab, sizeof(_slab), 0xa5));
+}
+
+/* Overlap refuses the call and leaves every byte of the slab alone.
+ * pub and coins may alias: that encaps must still write a ciphertext. */
+static int _api_ranges(const uint8_t *pub) {
+	uint8_t ss[MP_CRYPTO_HQC_SS], ct[MP_CRYPTO_HQC_CT];
+	unsigned n = 0;
+
+	_slab_set();
+	if(mp_crypto_hqc_keypair(_slab, MP_CRYPTO_HQC_SEED, _slab, MP_CRYPTO_HQC_PRIV, _slab + MP_CRYPTO_HQC_PRIV + 8u, MP_CRYPTO_HQC_PUB) != FALSE || !_slab_ok())
+		return(host_fail("hqc keypair seed/priv"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_keypair(_slab, MP_CRYPTO_HQC_SEED, _slab + 1, MP_CRYPTO_HQC_PRIV, _slab + MP_CRYPTO_HQC_PRIV + 8u, MP_CRYPTO_HQC_PUB) != FALSE || !_slab_ok())
+		return(host_fail("hqc keypair seed/priv off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_keypair(_slab, MP_CRYPTO_HQC_SEED, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_PRIV, _slab, MP_CRYPTO_HQC_PUB) != FALSE || !_slab_ok())
+		return(host_fail("hqc keypair seed/pub"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_keypair(_slab, MP_CRYPTO_HQC_SEED, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_PRIV, _slab + 1, MP_CRYPTO_HQC_PUB) != FALSE || !_slab_ok())
+		return(host_fail("hqc keypair seed/pub off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_keypair(_slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_SEED, _slab, MP_CRYPTO_HQC_PRIV, _slab, MP_CRYPTO_HQC_PUB) != FALSE || !_slab_ok())
+		return(host_fail("hqc keypair priv/pub"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_keypair(_slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_SEED, _slab, MP_CRYPTO_HQC_PRIV, _slab + 1, MP_CRYPTO_HQC_PUB) != FALSE || !_slab_ok())
+		return(host_fail("hqc keypair priv/pub off"));
+	n++;
+
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab, MP_CRYPTO_HQC_PUB, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_COINS, _slab, MP_CRYPTO_HQC_SS, _slab + MP_CRYPTO_HQC_PUB + MP_CRYPTO_HQC_COINS + 16u, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps pub/ss"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab, MP_CRYPTO_HQC_PUB, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_COINS, _slab + 1, MP_CRYPTO_HQC_SS, _slab + MP_CRYPTO_HQC_PUB + MP_CRYPTO_HQC_COINS + 16u, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps pub/ss off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab, MP_CRYPTO_HQC_PUB, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_COINS, _slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_SS, _slab, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps pub/ct"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab, MP_CRYPTO_HQC_PUB, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_COINS, _slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_SS, _slab + 1, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps pub/ct off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab + MP_CRYPTO_HQC_COINS + 8u, MP_CRYPTO_HQC_PUB, _slab, MP_CRYPTO_HQC_COINS, _slab, MP_CRYPTO_HQC_SS, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps coins/ss"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab + MP_CRYPTO_HQC_COINS + 8u, MP_CRYPTO_HQC_PUB, _slab, MP_CRYPTO_HQC_COINS, _slab + 1, MP_CRYPTO_HQC_SS, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps coins/ss off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_PUB, _slab, MP_CRYPTO_HQC_COINS, _slab + MP_CRYPTO_HQC_SS + 8u, MP_CRYPTO_HQC_SS, _slab, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps coins/ct"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_PUB, _slab, MP_CRYPTO_HQC_COINS, _slab + MP_CRYPTO_HQC_SS + 8u, MP_CRYPTO_HQC_SS, _slab + 1, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps coins/ct off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_PUB, _slab + MP_CRYPTO_HQC_SS + 8u, MP_CRYPTO_HQC_COINS, _slab, MP_CRYPTO_HQC_SS, _slab, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps ss/ct"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps(_slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_PUB, _slab + MP_CRYPTO_HQC_SS + 8u, MP_CRYPTO_HQC_COINS, _slab + 1, MP_CRYPTO_HQC_SS, _slab, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc encaps ss/ct off"));
+	n++;
+
+	_slab_set();
+	if(mp_crypto_hqc_encaps_rng(_slab, MP_CRYPTO_HQC_PUB, _slab, MP_CRYPTO_HQC_SS, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc rng pub/ss"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps_rng(_slab, MP_CRYPTO_HQC_PUB, _slab + 1, MP_CRYPTO_HQC_SS, _slab + MP_CRYPTO_HQC_PUB + 8u, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc rng pub/ss off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps_rng(_slab, MP_CRYPTO_HQC_PUB, _slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_SS, _slab, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc rng pub/ct"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps_rng(_slab, MP_CRYPTO_HQC_PUB, _slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_SS, _slab + 1, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc rng pub/ct off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps_rng(_slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_PUB, _slab, MP_CRYPTO_HQC_SS, _slab, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc rng ss/ct"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_encaps_rng(_slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_PUB, _slab + 1, MP_CRYPTO_HQC_SS, _slab, MP_CRYPTO_HQC_CT) != 0 || !_slab_ok())
+		return(host_fail("hqc rng ss/ct off"));
+	n++;
+
+	_slab_set();
+	if(mp_crypto_hqc_decaps(_slab, MP_CRYPTO_HQC_PRIV, _slab, MP_CRYPTO_HQC_CT, _slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_SS) != NO || !_slab_ok())
+		return(host_fail("hqc decaps priv/ct"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_decaps(_slab, MP_CRYPTO_HQC_PRIV, _slab + 1, MP_CRYPTO_HQC_CT, _slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_SS) != NO || !_slab_ok())
+		return(host_fail("hqc decaps priv/ct off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_decaps(_slab, MP_CRYPTO_HQC_PRIV, _slab + MP_CRYPTO_HQC_PRIV + 8u, MP_CRYPTO_HQC_CT, _slab, MP_CRYPTO_HQC_SS) != NO || !_slab_ok())
+		return(host_fail("hqc decaps priv/ss"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_decaps(_slab, MP_CRYPTO_HQC_PRIV, _slab + MP_CRYPTO_HQC_PRIV + 8u, MP_CRYPTO_HQC_CT, _slab + 1, MP_CRYPTO_HQC_SS) != NO || !_slab_ok())
+		return(host_fail("hqc decaps priv/ss off"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_decaps(_slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_PRIV, _slab, MP_CRYPTO_HQC_CT, _slab, MP_CRYPTO_HQC_SS) != NO || !_slab_ok())
+		return(host_fail("hqc decaps ct/ss"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_decaps(_slab + MP_CRYPTO_HQC_CT + 8u, MP_CRYPTO_HQC_PRIV, _slab, MP_CRYPTO_HQC_CT, _slab + 1, MP_CRYPTO_HQC_SS) != NO || !_slab_ok())
+		return(host_fail("hqc decaps ct/ss off"));
+	n++;
+
+	memset(ss, 0xa5, sizeof(ss));
+	if(mp_crypto_hqc_decaps_fuse(0, 0, 0, ct, 0, ss, sizeof(ss)) != NO || ss[0] != 0xa5)
+		return(host_fail("hqc fuse zero"));
+	n++;
+	if(mp_crypto_hqc_decaps_fuse(0, 0, 0, ct, MP_CRYPTO_HQC_CT - 1u, ss, sizeof(ss)) != NO || ss[0] != 0xa5)
+		return(host_fail("hqc fuse short"));
+	n++;
+	if(mp_crypto_hqc_decaps_fuse(0, 0, 0, 0, MP_CRYPTO_HQC_CT, ss, sizeof(ss)) != NO || ss[0] != 0xa5)
+		return(host_fail("hqc fuse null"));
+	n++;
+#ifdef MP_CRYPTO_SCA
+	_slab_set();
+	if(mp_crypto_hqc_priv_import(_slab, MP_CRYPTO_HQC_PRIV, _slab + 1, MP_CRYPTO_HQC_PRIV_PLAIN) != FALSE || !_slab_ok())
+		return(host_fail("hqc import overlap"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_priv_export(_slab, MP_CRYPTO_HQC_PRIV, _slab, MP_CRYPTO_HQC_PRIV_PLAIN) != FALSE || !_slab_ok())
+		return(host_fail("hqc export overlap"));
+	n++;
+	_slab_set();
+	if(mp_crypto_hqc_priv_export(_slab, MP_CRYPTO_HQC_PRIV, _slab + 1, MP_CRYPTO_HQC_PRIV_PLAIN) != FALSE || !_slab_ok())
+		return(host_fail("hqc export overlap off"));
+	n++;
+#endif
+	if(mp_crypto_hqc_encaps(pub, MP_CRYPTO_HQC_PUB, pub, MP_CRYPTO_HQC_COINS, ss, MP_CRYPTO_HQC_SS, ct, MP_CRYPTO_HQC_CT) != MP_CRYPTO_HQC_CT)
+		return(host_fail("hqc encaps coins alias pub"));
+	host_invalid_n += n;
+	host_valid_n++;
+	return(0);
+}
+
 static int _failure_paths(const uint8_t *seed, uint8_t *priv, const uint8_t *pub, const uint8_t *ct, const uint8_t *ss) {
 	uint8_t slots[2u * MP_CRYPTO_HQC_PRIV + 1u];
 	uint8_t pk[MP_CRYPTO_HQC_PUB], back[MP_CRYPTO_HQC_SS], expected[MP_CRYPTO_HQC_SS];
@@ -96,14 +260,22 @@ static int _failure_paths(const uint8_t *seed, uint8_t *priv, const uint8_t *pub
 		host_invalid_n++;
 #endif
 	}
-	_xof_dom(seed, 32, (uint8_t)_K);
-	_squeeze(seed_pke, sizeof(seed_pke));
-	_squeeze(sigma, sizeof(sigma));
-	_hash_h(h, pub);
-	_hash_j(expected, h, sigma, ct, ct + _VEC_N, ct + _VEC_N + _VEC_N1N2);
+	_xof_dom(&_hqc_ws[0], seed, 32, (uint8_t)_K);
+	_squeeze(&_hqc_ws[0], seed_pke, sizeof(seed_pke));
+	_squeeze(&_hqc_ws[0], sigma, sizeof(sigma));
 	_hqc_test_exhaust = _HQC_EXHAUST_DECRYPT;
 	if(mp_crypto_hqc_decaps(priv, MP_CRYPTO_HQC_PRIV, ct, MP_CRYPTO_HQC_CT, back, sizeof(back)) != YES
-		|| memcmp(back, expected, sizeof(back)) != 0 || memcmp(back, ss, sizeof(back)) == 0)
+		|| memcmp(back, ss, sizeof(back)) == 0)
+		return(host_fail("hqc exhausted decaps"));
+#ifdef MP_CRYPTO_SCA
+	/* y is exhausted inside the same stream that rebuilds ek, so J is
+	 * taken under that public polynomial, which replaced the cache. */
+	_hash_h(h, priv + _OFF_EK);
+#else
+	_hash_h(h, pub);
+#endif
+	_hash_j(expected, h, sigma, ct, ct + _VEC_N, ct + _VEC_N + _VEC_N1N2);
+	if(memcmp(back, expected, sizeof(back)) != 0)
 		return(host_fail("hqc exhausted decaps"));
 	_hqc_test_exhaust = _HQC_EXHAUST_NONE;
 	host_valid_n++;
@@ -123,7 +295,7 @@ static int _failure_paths(const uint8_t *seed, uint8_t *priv, const uint8_t *pub
 		|| memcmp(back, ss, sizeof(back)) != 0 || memcmp(src, priv, MP_CRYPTO_HQC_PRIV) != 0)
 		return(host_fail("hqc decaps_to adjacent"));
 	host_valid_n++;
-	return(0);
+	return(_api_ranges(pub));
 }
 
 int main(void) {
@@ -153,11 +325,14 @@ int main(void) {
 
 		if(mp_crypto_hqc_keypair(seed, sizeof(seed), priv, MP_CRYPTO_HQC_PRIV, pub, MP_CRYPTO_HQC_PUB) != TRUE)
 			return(host_fail("hqc keypair"));
+		_hqc_lock_calls = _hqc_unlock_calls = 0;
 		if(mp_crypto_hqc_priv_export(priv, MP_CRYPTO_HQC_PRIV, plain, sizeof(plain)) != TRUE)
 			return(host_fail("hqc export"));
+		if(_hqc_lock_calls != 1 || _hqc_unlock_calls != 1)
+			return(host_fail("hqc export lock"));
 		if(memcmp(plain, seed, MP_CRYPTO_HQC_SEED) != 0)
 			return(host_fail("hqc export bytes"));
-		if(_hqc_keypair_locked(seed, sizeof(seed), refsk, refpk) != TRUE)
+		if(_hqc_keypair_locked(&_hqc_ws[0], seed, sizeof(seed), refsk, refpk) != TRUE)
 			return(host_fail("hqc ref key"));
 		if(memcmp(refpk, pub, sizeof(pub)) != 0 || memcmp(refsk, plain, sizeof(plain)) != 0)
 			return(host_fail("hqc masked kat"));
@@ -166,6 +341,24 @@ int main(void) {
 			return(host_fail("hqc import"));
 		if(_hqc_lock_calls != 1 || _hqc_unlock_calls != 1)
 			return(host_fail("hqc import lock"));
+		{
+			uint8_t inplace[MP_CRYPTO_HQC_PRIV];
+			uint8_t out[MP_CRYPTO_HQC_PRIV_PLAIN];
+			uint8_t image[MP_CRYPTO_HQC_PRIV + 1u];
+			uint8_t saved[MP_CRYPTO_HQC_PRIV + 1u];
+
+			memset(inplace, 0x5a, sizeof(inplace));
+			memcpy(inplace, plain, sizeof(plain));
+			if(mp_crypto_hqc_priv_import(inplace, sizeof(inplace), inplace, sizeof(plain)) != TRUE)
+				return(host_fail("hqc import inplace"));
+			if(mp_crypto_hqc_priv_export(inplace, sizeof(inplace), out, sizeof(out)) != TRUE || memcmp(out, plain, sizeof(plain)) != 0)
+				return(host_fail("hqc import inplace export"));
+			memset(image, 0xa5, sizeof(image));
+			memcpy(image + 1, plain, sizeof(plain));
+			memcpy(saved, image, sizeof(image));
+			if(mp_crypto_hqc_priv_import(image, MP_CRYPTO_HQC_PRIV, image + 1, sizeof(plain)) != FALSE || memcmp(image, saved, sizeof(image)) != 0)
+				return(host_fail("hqc import partial"));
+		}
 		if(mp_crypto_hqc_encaps(pub, MP_CRYPTO_HQC_PUB, coins, sizeof(coins), ss, MP_CRYPTO_HQC_SS, ct, MP_CRYPTO_HQC_CT) != MP_CRYPTO_HQC_CT)
 			return(host_fail("hqc encaps"));
 		if(_failure_paths(seed, priv, pub, ct, ss))
@@ -175,7 +368,7 @@ int main(void) {
 			uint8_t cts[MP_CRYPTO_HQC_CT];
 			uint8_t sss[MP_CRYPTO_HQC_SS];
 
-			if(_hqc_encaps_locked(pub, coins, sizeof(coins), sss, cts) != MP_CRYPTO_HQC_CT)
+			if(_hqc_encaps_locked(&_hqc_ws[0], pub, coins, sizeof(coins), sss, cts) != MP_CRYPTO_HQC_CT)
 				return(host_fail("hqc ref encaps"));
 			if(memcmp(cts, ct, sizeof(ct)) != 0 || memcmp(sss, ss, sizeof(ss)) != 0)
 				return(host_fail("hqc masked encaps"));
@@ -220,6 +413,57 @@ int main(void) {
 			if(mp_crypto_hqc_encaps_rng(pub, MP_CRYPTO_HQC_PUB, ss2, MP_CRYPTO_HQC_SS, ct2, MP_CRYPTO_HQC_CT) != 0 || ct2[0] != 0xa5 || ss2[0] != 0xa5)
 				return(host_fail("hqc rng"));
 			_hqc_rng_fail = 0;
+		}
+		{
+			uint8_t key[MP_CRYPTO_HQC_PRIV];
+			uint8_t good[MP_CRYPTO_HQC_PUB];
+			uint8_t seed2[MP_CRYPTO_HQC_SEED];
+			uint8_t priv2[MP_CRYPTO_HQC_PRIV];
+			uint8_t pub2[MP_CRYPTO_HQC_PUB];
+			uint8_t badct[MP_CRYPTO_HQC_CT];
+			uint8_t expect[MP_CRYPTO_HQC_SS];
+			uint8_t hh[32], sigma[32], seed_pke[32];
+
+			memcpy(key, imported, sizeof(key));
+			memcpy(good, key + _OFF_EK, sizeof(good));
+			key[_OFF_EK + MP_CRYPTO_HQC_PUB - 1u] ^= 1u;
+			if(mp_crypto_hqc_decaps(key, sizeof(key), ct, sizeof(ct), back, sizeof(back)) != YES || memcmp(back, ss, sizeof(ss)) != 0)
+				return(host_fail("hqc ek corrupt"));
+			if(memcmp(key + _OFF_EK, good, sizeof(good)) != 0)
+				return(host_fail("hqc ek heal"));
+			memset(seed2, 0x3c, sizeof(seed2));
+			if(mp_crypto_hqc_keypair(seed2, sizeof(seed2), priv2, sizeof(priv2), pub2, sizeof(pub2)) != TRUE)
+				return(host_fail("hqc other key"));
+			memcpy(key, imported, sizeof(key));
+			memcpy(key + _OFF_EK, pub2, sizeof(pub2));
+			if(mp_crypto_hqc_decaps(key, sizeof(key), ct, sizeof(ct), back, sizeof(back)) != YES || memcmp(back, ss, sizeof(ss)) != 0)
+				return(host_fail("hqc ek substitute"));
+			if(memcmp(key + _OFF_EK, good, sizeof(good)) != 0)
+				return(host_fail("hqc ek substitute heal"));
+			memcpy(key, imported, sizeof(key));
+			memcpy(key + _OFF_EK, pub2, sizeof(pub2));
+			memcpy(badct, ct, sizeof(ct));
+			badct[80] ^= 1u;
+			if(mp_crypto_hqc_decaps(key, sizeof(key), badct, sizeof(badct), rej, sizeof(rej)) != YES || memcmp(rej, ss, sizeof(ss)) == 0)
+				return(host_fail("hqc ek substitute flip"));
+			_xof_dom(&_hqc_ws[0], seed, 32, (uint8_t)_K);
+			_squeeze(&_hqc_ws[0], seed_pke, sizeof(seed_pke));
+			_squeeze(&_hqc_ws[0], sigma, _K);
+			_hash_h(hh, pub);
+			_hash_j(expect, hh, sigma, badct, badct + _VEC_N, badct + _VEC_N + _VEC_N1N2);
+			if(memcmp(rej, expect, sizeof(expect)) != 0)
+				return(host_fail("hqc ek substitute J"));
+			memcpy(key, imported, sizeof(key));
+			_hqc_test_exhaust = _HQC_EXHAUST_X;
+			if(mp_crypto_hqc_decaps(key, sizeof(key), ct, sizeof(ct), rej, sizeof(rej)) != YES || memcmp(rej, ss, sizeof(ss)) == 0)
+				return(host_fail("hqc exhaust x"));
+			_hash_h(hh, key + _OFF_EK);
+			_hash_j(expect, hh, sigma, ct, ct + _VEC_N, ct + _VEC_N + _VEC_N1N2);
+			if(memcmp(rej, expect, sizeof(expect)) != 0)
+				return(host_fail("hqc exhaust x J"));
+			if(mp_crypto_hqc_decaps(key, sizeof(key), ct, sizeof(ct), back, sizeof(back)) != YES || memcmp(back, rej, sizeof(rej)) != 0)
+				return(host_fail("hqc exhaust x again"));
+			_hqc_test_exhaust = _HQC_EXHAUST_NONE;
 		}
 		ct[100] ^= 1;
 		if(mp_crypto_hqc_decaps(imported, MP_CRYPTO_HQC_PRIV, ct, MP_CRYPTO_HQC_CT, rej, MP_CRYPTO_HQC_SS) != YES || memcmp(rej, ss, sizeof(ss)) == 0)

@@ -13,6 +13,7 @@
 #define SUPPORT_COMMON_CRYPTO_KDF_HKDF
 #define SUPPORT_COMMON_CRYPTO_KEM
 #define SUPPORT_COMMON_CRYPTO_KEM_X25519
+#define SUPPORT_COMMON_CRYPTO_ECC_MONTGOMERY_CURVE25519
 #define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_RNG
 #include <mp.h>
@@ -54,7 +55,8 @@ mp_ret_t mp_crypto_rng_bytes(void *out, unsigned int size) {
 #include "../../mac/hmac/hmac.c"
 #include "../../kdf/hkdf/hkdf.c"
 #include "../dhkem.c"
-#include "../x25519/x25519.c"
+#include "../../ecc/montgomery/curve25519/curve25519.c"
+#include "../dhkem/x25519/x25519.c"
 #include "../index.c"
 
 int main(void) {

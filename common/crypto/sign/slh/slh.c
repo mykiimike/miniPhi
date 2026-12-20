@@ -29,6 +29,11 @@
 #ifdef MP_CRYPTO_SCA
 #include <crypto/mask.h>
 #endif
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+#include <crypto/lock.h>
+#else
+typedef unsigned char mp_crypto_lock_t;
+#endif
 
 /**
 @defgroup mpCommonSlh SLH-DSA
@@ -48,10 +53,11 @@ Constant time with respect to the secret: SK.seed and SK.prf only ever
 enter a SHA-256 or HMAC input. No branch, table index or memory address is
 ever derived from a secret. The message and signature are public, so
 data-dependent timing on them is acceptable. The page only verifies a
-stored signature; signing is slow on this class of CPU. One operation at
-a time.
+stored signature; signing is slow on this class of CPU.
+MP_CRYPTO_SLH_SLOTS workspaces run at once. A caller waits when every
+one is held. Verify does not take one.
 
-With MP_CRYPTO_SCA, that one operation keeps SK.seed and SK.prf as Boolean
+With MP_CRYPTO_SCA, the workspace keeps SK.seed and SK.prf as Boolean
 shares and runs PRF and PRF_msg on the masked SHA-256. MP_CRYPTO_SCA_HASHSIG
 keeps the secret chain values on that hash until a byte is published.
 Otherwise the WOTS and FORS chains and the hypertree stay on plain SHA-256.
@@ -165,22 +171,78 @@ static void slh_mgf1(const uint8_t *seed, unsigned seedlen, uint8_t *mask, unsig
 	}
 }
 
+/* One workspace per held slot. The key bytes stay in the caller's buffer. */
+struct _slh_ws {
 #ifdef MP_CRYPTO_SCA
-/* One signature at a time, as the rest of this file. The key bytes stay in
- * the caller's buffer; these shares exist only for the operation. */
-static mp_crypto_mask_rng_t _slh_rng;
-static uint8_t _slh_skseed[2][MP_CRYPTO_SLH_N];
-static uint8_t _slh_skprf[2][MP_CRYPTO_SLH_N];
-static unsigned int _slh_sca;
+	mp_crypto_mask_rng_t rng;
+	uint8_t skseed[2][MP_CRYPTO_SLH_N];
+	uint8_t skprf[2][MP_CRYPTO_SLH_N];
+	unsigned int sca;
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+	unsigned int held_slot;
+	mp_crypto_lock_t held_key;
+#endif
 #if MP_CRYPTO_SCA_HASHSIG
-/* Chain tops of one WOTS+ key, two shares. One operation at a time. */
-static uint8_t _slh_w0[MP_CRYPTO_SLH_LEN * MP_CRYPTO_SLH_N];
-static uint8_t _slh_w1[MP_CRYPTO_SLH_LEN * MP_CRYPTO_SLH_N];
+	/* Chain tops of one WOTS+ key, two shares. */
+	uint8_t w0[MP_CRYPTO_SLH_LEN * MP_CRYPTO_SLH_N];
+	uint8_t w1[MP_CRYPTO_SLH_LEN * MP_CRYPTO_SLH_N];
+#endif
+#endif
+	mp_bool_t fuse_said;
+};
+
+static struct _slh_ws _slh_ws[MP_CRYPTO_SLH_SLOTS];
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+MP_CRYPTO_POOL(_slh_pool, MP_CRYPTO_SLH_SLOTS);
+#endif
+
+static struct _slh_ws *_slh_take(unsigned int *slot, mp_crypto_lock_t *key) {
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+	*key = mp_crypto_pool_take(&_slh_pool, slot);
+	return(&_slh_ws[*slot]);
+#else
+	(void)key;
+	*slot = 0;
+	return(&_slh_ws[0]);
+#endif
+}
+
+static void _slh_give(unsigned int slot, mp_crypto_lock_t key) {
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+	mp_crypto_pool_give(&_slh_pool, slot, key);
+#else
+	(void)slot;
+	(void)key;
+#endif
+}
+
+#ifdef MP_CRYPTO_SCA
+/* The slot this caller holds. The index picks a workspace. */
+static struct _slh_ws *_slh_mine(void) {
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+	return(&_slh_ws[mp_crypto_pool_mine(&_slh_pool)]);
+#else
+	return(&_slh_ws[0]);
+#endif
+}
+#endif
+
+#ifdef MP_CRYPTO_SCA
+/* A function that names these has `struct _slh_ws *ws` for its slot. */
+#define _slh_rng (ws->rng)
+#define _slh_skseed (ws->skseed)
+#define _slh_skprf (ws->skprf)
+#define _slh_sca (ws->sca)
+#if MP_CRYPTO_SCA_HASHSIG
+#define _slh_w0 (ws->w0)
+#define _slh_w1 (ws->w1)
 #endif
 
 static void _slh_share(uint8_t *a, uint8_t *b, const uint8_t *sec, unsigned n) {
+	struct _slh_ws *ws;
 	unsigned i;
 
+	ws = _slh_mine();
 	mp_crypto_mask_fill(&_slh_rng, b, n);
 	for(i = 0; i < n; i++) {
 		uint32_t m = b[i];
@@ -191,8 +253,10 @@ static void _slh_share(uint8_t *a, uint8_t *b, const uint8_t *sec, unsigned n) {
 }
 
 static void _slh_refresh(uint8_t *a, uint8_t *b, unsigned n) {
+	struct _slh_ws *ws;
 	unsigned off;
 
+	ws = _slh_mine();
 	for(off = 0; off < n; off += 4) {
 		uint32_t w[2];
 
@@ -218,19 +282,48 @@ static void _slh_probe(const uint8_t *p, unsigned n) {
 }
 
 static void _slh_sca_close(void) {
+	struct _slh_ws *ws;
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+	unsigned int slot;
+	mp_crypto_lock_t key;
+#endif
+
+	ws = _slh_mine();
 	_slh_sca = 0;
 	mp_crypto_wipe(_slh_skseed, sizeof(_slh_skseed));
 	mp_crypto_wipe(_slh_skprf, sizeof(_slh_skprf));
 	mp_crypto_mask_stop(&_slh_rng);
+#if MP_CRYPTO_SCA_HASHSIG
+	mp_crypto_wipe(_slh_w0, sizeof(_slh_w0));
+	mp_crypto_wipe(_slh_w1, sizeof(_slh_w1));
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+	slot = ws->held_slot;
+	key = ws->held_key;
+	_slh_give(slot, key);
+#endif
 }
 
 static mp_ret_t _slh_sca_open(const uint8_t *skseed, const uint8_t *skprf) {
-	if(mp_crypto_mask_start(&_slh_rng) != TRUE)
+	struct _slh_ws *ws;
+	unsigned int slot;
+	mp_crypto_lock_t key;
+
+	ws = _slh_take(&slot, &key);
+	if(mp_crypto_mask_start(&_slh_rng) != TRUE) {
+		_slh_give(slot, key);
 		return(FALSE);
+	}
 	_slh_share(_slh_skseed[0], _slh_skseed[1], skseed, MP_CRYPTO_SLH_N);
 	if(skprf)
 		_slh_share(_slh_skprf[0], _slh_skprf[1], skprf, MP_CRYPTO_SLH_N);
 	_slh_sca = 1;
+#ifdef SUPPORT_COMMON_CRYPTO_LOCK
+	ws->held_slot = slot;
+	ws->held_key = key;
+#else
+	(void)slot;
+#endif
 	return(TRUE);
 }
 
@@ -250,6 +343,7 @@ static void _slh_recombine(uint8_t *dst, const uint8_t *a, const uint8_t *b, uns
 static void slh_thash_m(uint8_t out0[MP_CRYPTO_SLH_N], uint8_t out1[MP_CRYPTO_SLH_N],
 		uint8_t *msg0, uint8_t *msg1, unsigned msglen,
 		const uint8_t pkseed[MP_CRYPTO_SLH_N], const mp_crypto_slh_adrs_t *adrs) {
+	struct _slh_ws *ws;
 	enum { PUB = MP_CRYPTO_SLH_N + 48 + 22 };
 	uint8_t pub[PUB];
 	uint8_t p0[PUB], p1[PUB];
@@ -257,6 +351,7 @@ static void slh_thash_m(uint8_t out0[MP_CRYPTO_SLH_N], uint8_t out1[MP_CRYPTO_SL
 	mp_crypto_mask_sha256_t ctx;
 	unsigned i;
 
+	ws = _slh_mine();
 	memcpy(pub, pkseed, MP_CRYPTO_SLH_N);
 	memset(pub + MP_CRYPTO_SLH_N, 0, 48);
 	pub[64] = adrs->b[3];
@@ -287,6 +382,9 @@ static void slh_thash_m(uint8_t out0[MP_CRYPTO_SLH_N], uint8_t out1[MP_CRYPTO_SL
 /* PRF shares: thash of the shared SK.seed. Not recombined. */
 static void _slh_prf_shares(uint8_t out0[MP_CRYPTO_SLH_N], uint8_t out1[MP_CRYPTO_SLH_N],
 		const uint8_t pkseed[MP_CRYPTO_SLH_N], const mp_crypto_slh_adrs_t *adrs) {
+	struct _slh_ws *ws;
+
+	ws = _slh_mine();
 	if(!_slh_sca) {
 		mp_crypto_wipe(out0, MP_CRYPTO_SLH_N);
 		mp_crypto_wipe(out1, MP_CRYPTO_SLH_N);
@@ -332,8 +430,10 @@ static void _slh_prf_msg_masked(uint8_t out[MP_CRYPTO_SLH_N], const uint8_t opt[
 	uint8_t o0[MP_CRYPTO_SHA256_SIZE], o1[MP_CRYPTO_SHA256_SIZE];
 	uint8_t pre[2];
 	mp_crypto_mask_sha256_t ctx;
+	struct _slh_ws *ws;
 	unsigned i;
 
+	ws = _slh_mine();
 	if(!_slh_sca) {
 		mp_crypto_wipe(out, MP_CRYPTO_SLH_N);
 		return;
@@ -617,8 +717,10 @@ static void slh_wots_pkFromSig(uint8_t pk[MP_CRYPTO_SLH_N], const uint8_t *sig,
 /* Full WOTS+ chains and T_l on shares. The chain tops are not published. */
 static void slh_wots_pkGen_m(uint8_t pk0[MP_CRYPTO_SLH_N], uint8_t pk1[MP_CRYPTO_SLH_N],
 		uint32_t kp, const uint8_t pkseed[MP_CRYPTO_SLH_N], const mp_crypto_slh_adrs_t *base) {
+	struct _slh_ws *ws;
 	unsigned i;
 
+	ws = _slh_mine();
 	for(i = 0; i < MP_CRYPTO_SLH_LEN; i++) {
 		mp_crypto_slh_adrs_t a = *base;
 		mp_crypto_slh_adrs_t c = *base;
@@ -998,13 +1100,30 @@ static void slh_split_digest(uint8_t *md, uint64_t *idx_tree, uint32_t *idx_leaf
 	*idx_leaf = lf;
 }
 
+#ifdef MP_CRYPTO_SCA
+#undef _slh_rng
+#undef _slh_skseed
+#undef _slh_skprf
+#undef _slh_sca
+#if MP_CRYPTO_SCA_HASHSIG
+#undef _slh_w0
+#undef _slh_w1
+#endif
+#endif
+
 mp_ret_t mp_crypto_slh_keypair(const void *seedv, unsigned int seedlen, void *privv, void *pubv) {
+	unsigned int slot;
+	mp_crypto_lock_t key;
+
 	if (seedlen < 48)
 		return FALSE;
 	const uint8_t *seed = seedv;
+	(void)_slh_take(&slot, &key);
 #ifdef MP_CRYPTO_SCA
-	if(_slh_sca_open(seed, NULL) != TRUE)
+	if(_slh_sca_open(seed, NULL) != TRUE) {
+		_slh_give(slot, key);
 		return FALSE;
+	}
 #endif
 	uint8_t *sk = privv;
 	uint8_t *pk = pubv;
@@ -1024,6 +1143,7 @@ mp_ret_t mp_crypto_slh_keypair(const void *seedv, unsigned int seedlen, void *pr
 #ifdef MP_CRYPTO_SCA
 	_slh_sca_close();
 #endif
+	_slh_give(slot, key);
 	return TRUE;
 }
 
@@ -1036,10 +1156,15 @@ unsigned int mp_crypto_slh_sign(const void *privv, const void *msgv, unsigned in
 	const uint8_t *pkroot = sk + 3*MP_CRYPTO_SLH_N;
 	uint8_t *R = sig;
 	uint8_t opt[MP_CRYPTO_SLH_N];
+	unsigned int slot;
+	mp_crypto_lock_t key;
 
+	(void)_slh_take(&slot, &key);
 #ifdef MP_CRYPTO_SCA
-	if(_slh_sca_open(skseed, skprf) != TRUE)
+	if(_slh_sca_open(skseed, skprf) != TRUE) {
+		_slh_give(slot, key);
 		return(0);
+	}
 #endif
 	/* FIPS 205: opt_rand is PK.seed when deterministic, fresh bytes when hedged. */
 #ifdef MP_CRYPTO_SLH_DETERMINISTIC
@@ -1071,9 +1196,11 @@ unsigned int mp_crypto_slh_sign(const void *privv, const void *msgv, unsigned in
 #ifdef MP_CRYPTO_SCA
 	_slh_sca_close();
 #endif
+	_slh_give(slot, key);
 	return MP_CRYPTO_SLH_SIG_SIZE;
 }
 
+/* Published bytes only: no workspace, so this does not take a slot. */
 mp_bool_t mp_crypto_slh_verify(const void *pubv, const void *msgv, unsigned int mlen,
 		const void *sigv, unsigned int siglen) {
 	if (siglen != MP_CRYPTO_SLH_SIG_SIZE)
@@ -1118,33 +1245,40 @@ mp_bool_t mp_crypto_slh_verify(const void *pubv, const void *msgv, unsigned int 
  * @return The signature size, or 0 when this series has no such accelerator
  */
 unsigned int mp_crypto_slh_sign_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *msg, unsigned int len, uint8_t *sig) {
-	static mp_bool_t said;
-
-	if(!sig || (len && !msg))
-		return(0);
-#ifdef MP_ARCH_SLH
+	struct _slh_ws *ws;
+	unsigned int slot;
+	mp_crypto_lock_t key;
 	unsigned int n;
 
-#ifdef SUPPORT_COMMON_CRYPTO_FUSE
-	if(mp_crypto_fuse_check(fuse, MP_CRYPTO_FUSE_SLH) != YES)
+	ws = _slh_take(&slot, &key);
+	n = 0;
+	if(!sig || (len && !msg)) {
+		_slh_give(slot, key);
 		return(0);
+	}
+#ifdef MP_ARCH_SLH
+#ifdef SUPPORT_COMMON_CRYPTO_FUSE
+	if(mp_crypto_fuse_check(fuse, MP_CRYPTO_FUSE_SLH) != YES) {
+		_slh_give(slot, key);
+		return(0);
+	}
 #endif
 	n = mp_arch_slh_sign_fuse(fuse, wrapped, wrappedlen, msg, len, sig);
-	if(!n && said == NO) {
+	if(!n && ws->fuse_said == NO) {
 		mp_printk("SLH-DSA: the accelerator refused the fuse");
-		said = YES;
+		ws->fuse_said = YES;
 	}
-	return(n);
 #else
 	(void)fuse;
 	(void)wrapped;
 	(void)wrappedlen;
-	if(said == NO) {
+	if(ws->fuse_said == NO) {
 		mp_printk("SLH-DSA: this build has no fuse");
-		said = YES;
+		ws->fuse_said = YES;
 	}
-	return(0);
 #endif
+	_slh_give(slot, key);
+	return(n);
 }
 
 /**@}*/

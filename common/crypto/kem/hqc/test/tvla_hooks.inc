@@ -1,9 +1,9 @@
 /* Included by test/tvla.c. Probe hooks, compiled only with MP_CRYPTO_MASK_TVLA. */
 #ifdef MP_CRYPTO_MASK_TVLA
 
-static void _sca_tvla_end(mp_crypto_mask_rng_t *rng) {
-	_sca_wipe_bufs();
-	_wipe();
+static void _sca_tvla_end(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng) {
+	_sca_wipe_bufs(ws);
+	_wipe(ws);
 	mp_crypto_mask_stop(rng);
 }
 
@@ -47,16 +47,18 @@ static void _sca_tvla_gap(mp_crypto_mask_rng_t *rng) {
 }
 
 static void _sca_tvla_open(const uint64_t *y) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 
 	if(mp_crypto_mask_start(&rng) != TRUE)
 		return;
-	_sca_tvla_vec(&rng, _v0, _v1, y);
-	MP_CRYPTO_MASK_PROBE((uint32_t)(_v0[0] ^ _v1[0]));
-	_sca_tvla_end(&rng);
+	_sca_tvla_vec(&rng, ws->v0, ws->v1, y);
+	MP_CRYPTO_MASK_PROBE((uint32_t)(ws->v0[0] ^ ws->v1[0]));
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_seed(const uint8_t seed[32]) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 	uint8_t s0[32], s1[32], p0[32], p1[32], g0[32], g1[32], d0[64], d1[64];
 
@@ -78,10 +80,11 @@ static void _sca_tvla_seed(const uint8_t seed[32]) {
 	mp_crypto_wipe(g1, sizeof(g1));
 	mp_crypto_wipe(d0, sizeof(d0));
 	mp_crypto_wipe(d1, sizeof(d1));
-	_sca_tvla_end(&rng);
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_support1(const uint8_t *stream) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 	uint32_t sup[MP_CRYPTO_HQC_OMEGA][2];
 	uint32_t valid[MP_CRYPTO_HQC_OMEGA][2];
@@ -94,7 +97,7 @@ static void _sca_tvla_support1(const uint8_t *stream) {
 	 * 64 bytes are the same accept and gather code. */
 	if(mp_crypto_mask_start(&rng) != TRUE)
 		return;
-	_sca_tvla_bytes(&rng, _sca_rnd[0], _sca_rnd[1], stream, _SCA_STREAM);
+	_sca_tvla_bytes(&rng, ws->sca_rnd[0], ws->sca_rnd[1], stream, _SCA_STREAM);
 	memset(sup, 0, sizeof(sup));
 	memset(valid, 0, sizeof(valid));
 	acc[0] = 0;
@@ -102,12 +105,12 @@ static void _sca_tvla_support1(const uint8_t *stream) {
 	used[0] = 0;
 	used[1] = 0;
 	for(t = 0; t < 2u; t++) {
-		_sca_load3(cand, _sca_rnd[0], _sca_rnd[1], 3u * t);
+		_sca_load3(cand, ws->sca_rnd[0], ws->sca_rnd[1], 3u * t);
 		_sca_accept_trial(&rng, sup, valid, acc, used, cand);
 	}
-	_sca_scatter(&rng, _v0, _v1, sup, valid, 2u, 0);
+	_sca_scatter(ws, &rng, ws->v0, ws->v1, sup, valid, 2u, 0);
 	_sca_tvla_gap(&rng);
-	_sca_gather3(&rng, cand, _sca_rnd[0], _sca_rnd[1], 64u, used);
+	_sca_gather3(&rng, cand, ws->sca_rnd[0], ws->sca_rnd[1], 64u, used);
 	_sca_accept_trial(&rng, sup, valid, acc, used, cand);
 	MP_CRYPTO_MASK_PROBE(sup[0][0]);
 	mp_crypto_wipe(sup, sizeof(sup));
@@ -115,28 +118,30 @@ static void _sca_tvla_support1(const uint8_t *stream) {
 	mp_crypto_wipe(acc, sizeof(acc));
 	mp_crypto_wipe(used, sizeof(used));
 	mp_crypto_wipe(cand, sizeof(cand));
-	_sca_tvla_end(&rng);
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_mul(const uint64_t *u, const uint64_t *v, const uint64_t *y) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 	unsigned i;
 
 	if(mp_crypto_mask_start(&rng) != TRUE)
 		return;
-	_sca_tvla_vec(&rng, _sca_s0, _sca_s1, y);
-	_sca_mul_pair(&rng, _v0, _v1, u, _sca_s0, _sca_s1);
+	_sca_tvla_vec(&rng, ws->sca_s0, ws->sca_s1, y);
+	_sca_mul_pair(ws, &rng, ws->v0, ws->v1, u, ws->sca_s0, ws->sca_s1);
 	for(i = 0; i < _N1N2W; i++)
-		_v0[i] ^= v[i];
+		ws->v0[i] ^= v[i];
 	mp_crypto_mask_gap(0, 0);
 	for(i = 0; i < _N1N2W; i++)
-		_v1[i] ^= v[i];
+		ws->v1[i] ^= v[i];
 	_sca_tvla_gap(&rng);
-	MP_CRYPTO_MASK_PROBE((uint32_t)_v0[0]);
-	_sca_tvla_end(&rng);
+	MP_CRYPTO_MASK_PROBE((uint32_t)ws->v0[0]);
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_rm(const uint64_t *c) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	/* Decapsulation visits symbols in a shuffled order. The t-test compares
 	 * one sample index across traces, so this hook keeps a fixed order.
 	 * One symbol is about 5e4 samples; scoring all n1 of them makes the
@@ -148,18 +153,19 @@ static void _sca_tvla_rm(const uint64_t *c) {
 
 	if(mp_crypto_mask_start(&rng) != TRUE)
 		return;
-	_sca_tvla_vec(&rng, _v0, _v1, c);
+	_sca_tvla_vec(&rng, ws->v0, ws->v1, c);
 	for(n = 0; n < 4u; n++) {
 		uint8_t b0, b1;
 
-		_sca_rm_symbol(&rng, &b0, &b1, _v0, _v1, syms[n]);
+		_sca_rm_symbol(ws, &rng, &b0, &b1, ws->v0, ws->v1, syms[n]);
 		mp_crypto_wipe(&b0, 1);
 		mp_crypto_wipe(&b1, 1);
 	}
-	_sca_tvla_end(&rng);
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_syn(const uint8_t *cdw) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 	uint32_t c[_N1][2];
 	uint32_t S[2u * _T][2];
@@ -167,16 +173,17 @@ static void _sca_tvla_syn(const uint8_t *cdw) {
 	if(mp_crypto_mask_start(&rng) != TRUE)
 		return;
 	_sca_tvla_words(&rng, c, cdw, _N1);
-	_sca_rs_syndrome(&rng, S, c);
+	_sca_rs_syndrome(ws, &rng, S, c);
 	MP_CRYPTO_MASK_PROBE(S[0][0]);
 	_sca_tvla_gap(&rng);
 	MP_CRYPTO_MASK_PROBE(S[_T][0]);
 	mp_crypto_wipe(c, sizeof(c));
 	mp_crypto_wipe(S, sizeof(S));
-	_sca_tvla_end(&rng);
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_elp(const uint8_t *syn) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 	uint32_t S[2u * _T][2];
 	uint32_t sigma[_T + 1u][2];
@@ -188,10 +195,11 @@ static void _sca_tvla_elp(const uint8_t *syn) {
 	MP_CRYPTO_MASK_PROBE(sigma[1][0]);
 	mp_crypto_wipe(S, sizeof(S));
 	mp_crypto_wipe(sigma, sizeof(sigma));
-	_sca_tvla_end(&rng);
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_forney(const uint8_t *cdw, const uint8_t *sig) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 	uint32_t c[_N1][2];
 	uint32_t sigma[_T + 1u][2];
@@ -202,18 +210,19 @@ static void _sca_tvla_forney(const uint8_t *cdw, const uint8_t *sig) {
 		return;
 	_sca_tvla_words(&rng, c, cdw, _N1);
 	_sca_tvla_words(&rng, sigma, sig, _T + 1u);
-	_sca_rs_syndrome(&rng, S, c);
-	_sca_rs_correct(&rng, m0, m1, c, S, sigma);
+	_sca_rs_syndrome(ws, &rng, S, c);
+	_sca_rs_correct(ws, &rng, m0, m1, c, S, sigma);
 	MP_CRYPTO_MASK_PROBE(m0[0]);
 	mp_crypto_wipe(c, sizeof(c));
 	mp_crypto_wipe(sigma, sizeof(sigma));
 	mp_crypto_wipe(S, sizeof(S));
 	mp_crypto_wipe(m0, sizeof(m0));
 	mp_crypto_wipe(m1, sizeof(m1));
-	_sca_tvla_end(&rng);
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_reenc(const uint8_t *ek, const uint8_t *m, const uint8_t *theta) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 	mp_crypto_mask_keccak_t ctx;
 	uint8_t m0[32], m1[32], th0[32], th1[32];
@@ -231,46 +240,46 @@ static void _sca_tvla_reenc(const uint8_t *ek, const uint8_t *m, const uint8_t *
 	_sca_tvla_bytes(&rng, m0, m1, m, _K);
 	_sca_tvla_bytes(&rng, th0, th1, theta, 32);
 	_sca_shake_open(&ctx, &rng, th0, th1, 32, -1);
-	_sca_squeeze(&ctx, &rng, _sca_rnd[0], _sca_rnd[1], _SCA_ENC);
+	_sca_squeeze(&ctx, &rng, ws->sca_rnd[0], ws->sca_rnd[1], _SCA_ENC);
 	mp_crypto_mask_keccak_wipe(&ctx);
-	_sca_sample(&rng, _sca_rnd[0], _sca_rnd[1], _v0, _v1, w);
-	_xof_init(ek, 32);
-	_random(_ext);
-	_sca_mul_pair(&rng, _sca_s0, _sca_s1, _ext, _v0, _v1);
-	_load(_ext, ek + 32, _VEC_N);
-	_sca_mul_pair(&rng, _v2, _v3, _ext, _v0, _v1);
-	_sca_sample(&rng, _sca_rnd[0] + n2, _sca_rnd[1] + n2, _v0, _v1, w);
+	_sca_sample(ws, &rng, ws->sca_rnd[0], ws->sca_rnd[1], ws->v0, ws->v1, w);
+	_xof_init(ws, ek, 32);
+	_random(ws, ws->ext);
+	_sca_mul_pair(ws, &rng, ws->sca_s0, ws->sca_s1, ws->ext, ws->v0, ws->v1);
+	_load(ws->ext, ek + 32, _VEC_N);
+	_sca_mul_pair(ws, &rng, ws->v2, ws->v3, ws->ext, ws->v0, ws->v1);
+	_sca_sample(ws, &rng, ws->sca_rnd[0] + n2, ws->sca_rnd[1] + n2, ws->v0, ws->v1, w);
 	for(i = 0; i < _NW; i++)
-		_v2[i] ^= _v0[i];
+		ws->v2[i] ^= ws->v0[i];
 	mp_crypto_mask_gap(0, 0);
 	for(i = 0; i < _NW; i++)
-		_v3[i] ^= _v1[i];
-	_sca_sample(&rng, _sca_rnd[0] + n2 + ne, _sca_rnd[1] + n2 + ne, _v0, _v1, w);
+		ws->v3[i] ^= ws->v1[i];
+	_sca_sample(ws, &rng, ws->sca_rnd[0] + n2 + ne, ws->sca_rnd[1] + n2 + ne, ws->v0, ws->v1, w);
 	for(i = 0; i < _NW; i++)
-		_sca_s0[i] ^= _v0[i];
+		ws->sca_s0[i] ^= ws->v0[i];
 	mp_crypto_mask_gap(0, 0);
 	for(i = 0; i < _NW; i++)
-		_sca_s1[i] ^= _v1[i];
-	_sca_s0[_NW - 1] &= (uint64_t)_RED;
+		ws->sca_s1[i] ^= ws->v1[i];
+	ws->sca_s0[_NW - 1] &= (uint64_t)_RED;
 	mp_crypto_mask_gap(0, 0);
-	_sca_s1[_NW - 1] &= (uint64_t)_RED;
-	_sca_trunc_pair(_v2, _v3);
-	_sca_codeword(_ext, m0);
+	ws->sca_s1[_NW - 1] &= (uint64_t)_RED;
+	_sca_trunc_pair(ws->v2, ws->v3);
+	_sca_codeword(ws->ext, m0);
 	for(i = 0; i < _N1N2W; i++)
-		_v2[i] ^= _ext[i];
+		ws->v2[i] ^= ws->ext[i];
 	mp_crypto_mask_gap(0, 0);
-	_sca_codeword(_ext, m1);
+	_sca_codeword(ws->ext, m1);
 	for(i = 0; i < _N1N2W; i++)
-		_v3[i] ^= _ext[i];
+		ws->v3[i] ^= ws->ext[i];
 	_sca_tvla_gap(&rng);
-	MP_CRYPTO_MASK_PROBE((uint32_t)_sca_s0[0]);
+	MP_CRYPTO_MASK_PROBE((uint32_t)ws->sca_s0[0]);
 	_sca_tvla_gap(&rng);
-	MP_CRYPTO_MASK_PROBE((uint32_t)_v2[0]);
+	MP_CRYPTO_MASK_PROBE((uint32_t)ws->v2[0]);
 	mp_crypto_wipe(m0, sizeof(m0));
 	mp_crypto_wipe(m1, sizeof(m1));
 	mp_crypto_wipe(th0, sizeof(th0));
 	mp_crypto_wipe(th1, sizeof(th1));
-	_sca_tvla_end(&rng);
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_xor_delta(uint64_t *poly, const uint8_t *delta, unsigned n) {
@@ -285,23 +294,24 @@ static void _sca_tvla_xor_delta(uint64_t *poly, const uint8_t *delta, unsigned n
 }
 
 static void _sca_tvla_fo(const uint8_t *ct, const uint8_t *delta, const uint8_t *kp, const uint8_t *sigma, const uint8_t *H, const uint8_t *salt) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 	uint8_t s0[32], s1[32], k0[32], k1[32], b0[32], b1[32], o0[32], o1[32];
 	uint32_t diff[2], sel[2];
 
 	if(mp_crypto_mask_start(&rng) != TRUE)
 		return;
-	_load(_ext, ct, _VEC_N);
-	_sca_tvla_xor_delta(_ext, delta, _VEC_N);
-	_ext[_NW - 1] &= (uint64_t)_RED;
-	_sca_tvla_vec(&rng, _sca_s0, _sca_s1, _ext);
-	_load(_ext, ct + _VEC_N, _VEC_N1N2);
-	_sca_tvla_xor_delta(_ext, delta + _VEC_N, _VEC_N1N2);
-	_sca_tvla_vec(&rng, _v2, _v3, _ext);
+	_load(ws->ext, ct, _VEC_N);
+	_sca_tvla_xor_delta(ws->ext, delta, _VEC_N);
+	ws->ext[_NW - 1] &= (uint64_t)_RED;
+	_sca_tvla_vec(&rng, ws->sca_s0, ws->sca_s1, ws->ext);
+	_load(ws->ext, ct + _VEC_N, _VEC_N1N2);
+	_sca_tvla_xor_delta(ws->ext, delta + _VEC_N, _VEC_N1N2);
+	_sca_tvla_vec(&rng, ws->v2, ws->v3, ws->ext);
 	diff[0] = 0;
 	diff[1] = 0;
-	_sca_absorb_vec(&rng, diff, _sca_s0, _sca_s1, ct, _VEC_N);
-	_sca_absorb_vec(&rng, diff, _v2, _v3, ct + _VEC_N, _VEC_N1N2);
+	_sca_absorb_vec(ws, &rng, diff, ws->sca_s0, ws->sca_s1, ct, _VEC_N);
+	_sca_absorb_vec(ws, &rng, diff, ws->v2, ws->v3, ct + _VEC_N, _VEC_N1N2);
 	MP_CRYPTO_MASK_PROBE(diff[0]);
 	mp_crypto_mask_nz_mask(&rng, sel, diff);
 	_sca_tvla_gap(&rng);
@@ -322,10 +332,11 @@ static void _sca_tvla_fo(const uint8_t *ct, const uint8_t *delta, const uint8_t 
 	mp_crypto_wipe(o1, sizeof(o1));
 	mp_crypto_wipe(diff, sizeof(diff));
 	mp_crypto_wipe(sel, sizeof(sel));
-	_sca_tvla_end(&rng);
+	_sca_tvla_end(ws, &rng);
 }
 
 static void _sca_tvla_g(const uint8_t *H, const uint8_t *m, const uint8_t *salt) {
+	struct _hqc_ws *ws = &_hqc_ws[0];
 	mp_crypto_mask_rng_t rng;
 	uint8_t m0[32], m1[32], k0[32], k1[32], th0[32], th1[32];
 
@@ -342,7 +353,7 @@ static void _sca_tvla_g(const uint8_t *H, const uint8_t *m, const uint8_t *salt)
 	mp_crypto_wipe(k1, sizeof(k1));
 	mp_crypto_wipe(th0, sizeof(th0));
 	mp_crypto_wipe(th1, sizeof(th1));
-	_sca_tvla_end(&rng);
+	_sca_tvla_end(ws, &rng);
 }
 
 #endif

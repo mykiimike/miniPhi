@@ -78,6 +78,11 @@
 		#define MP_CRYPTO_SCA_HASHSIG 0
 	#endif
 
+	/** Workspaces so signatures on different cores run at once. */
+	#ifndef MP_CRYPTO_SLH_SLOTS
+		#define MP_CRYPTO_SLH_SLOTS 1
+	#endif
+
 	/**
 	 * Build a key pair from `seedlen` bytes of entropy (needs 48: SK.seed,
 	 * SK.prf, PK.seed). Returns FALSE if the seed is too short. Finalises

@@ -12,6 +12,7 @@
 #define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_SIGN
 #define SUPPORT_COMMON_CRYPTO_SIGN_ED25519
+#define SUPPORT_COMMON_CRYPTO_ECC_EDWARDS_ED25519
 #include <mp.h>
 #include <crypto/sha512.h>
 #include <crypto/lock.h>
@@ -40,7 +41,8 @@ void test_printk(const char *fmt, ...) {
 #define _wide _bn_wide
 #include "../../bn/bn.c"
 #undef _wide
-#include "../ed25519/ed25519.c"
+#include "../../ecc/edwards/ed25519/ed25519.c"
+#include "../eddsa/ed25519/ed25519.c"
 #include "../index.c"
 
 int main(void) {

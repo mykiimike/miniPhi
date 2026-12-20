@@ -65,28 +65,44 @@
 		#define MP_CRYPTO_SCA_HASHSIG 0
 	#endif
 
+	/* Workspaces: operations on different cores at once. A caller waits. */
+	#ifndef MP_CRYPTO_LMS_SLOTS
+		#define MP_CRYPTO_LMS_SLOTS 1
+	#endif
+
 	/**
 	 * Stateful private key (RFC 8554 §5.4.1, NIST SP 800-208 §8.1).
 	 * q is the next unused leaf. A leaf is used at most once, ever.
-	 * sign reserves it under the crypto lock: the in-memory q becomes q+1
-	 * and that leaf is never handed out again in this boot. The lock is
-	 * then released. persist is called with a snapshot of I, the seed and
-	 * that reserved q (not a pointer to the caller's key; do not retain
-	 * it). persist must make a q of at least that value durable, must not
-	 * move a stored q backwards, and must return TRUE only after the write
-	 * has landed. The function pointers are not key material.
-	 * load, when not NULL, runs next, still outside the lock. It copies
+	 * sign reserves it under a pool of one slot: the in-memory q becomes
+	 * q+1 and that leaf is never handed out again in this boot, even when
+	 * two signatures of this key run at once. That pool is then released.
+	 * persist is called with a snapshot of I, the seed and that reserved q
+	 * (not a pointer to the caller's key; do not retain it). persist must
+	 * make a q of at least that value durable, must not move a stored q
+	 * backwards, and must return TRUE only after the write has landed.
+	 * The function pointers are not key material.
+	 * load, when not NULL, runs next, still outside both pools. It copies
 	 * the durable key into the struct it is given. sign writes a signature
-	 * only when that q is >= the reserved value. NULL load skips the
-	 * read-back, so a persist that returns TRUE without storing can reuse
-	 * a leaf after reboot.
+	 * only when that q is >= the reserved value. When it is below the
+	 * highest q reserved so far, a concurrent signer of this key wrote an
+	 * older q after ours: sign calls persist again with that highest q,
+	 * up to four calls in all, then fails. NULL load skips the read-back,
+	 * so a persist that returns TRUE without storing, or that loses that
+	 * race, can reuse a leaf after reboot.
 	 * NULL persist, FALSE from either callback, or a short read-back fails
 	 * the signature, wipes the signature buffer, and leaves the reserved
 	 * leaf burned. Rolling q back can reuse it if the write landed. A
 	 * power loss after persist returns and before the signature is
 	 * published wastes that leaf. q >= 2^h stays exhausted.
-	 * persist and load do not run under mp_crypto_lock(), so a flash write
-	 * does not hold the kernel ceiling. They must not call sign on this key.
+	 * persist and load do not run under the reservation pool or a
+	 * workspace, so a flash write does not hold the kernel ceiling. They
+	 * must not call sign on this key.
+	 * The signature takes one workspace (MP_CRYPTO_LMS_SLOTS). A caller
+	 * waits when every workspace is held. Two keys, and two signatures of
+	 * one key after distinct leaves were reserved, use different
+	 * workspaces at once. The one-time counter is the single-slot
+	 * reservation, not the workspace: every key's q is reserved there,
+	 * so two reservations cannot overlap.
 	 */
 	typedef struct mp_crypto_lms_priv_s mp_crypto_lms_priv_t;
 	struct mp_crypto_lms_priv_s {

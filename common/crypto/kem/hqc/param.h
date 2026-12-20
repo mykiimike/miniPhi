@@ -16,6 +16,10 @@
 #define _RED ((1ull << (_N & 63u)) - 1ull)
 #define _R (_N & 63u)
 #define _TRIALS (4u * _OMEGA)
+#define _SAMP_N (_TRIALS * 2u * 3u)
+#define _SCA_STREAM (2u * _TRIALS * 3u)
+#define _SCA_ENC (4u * (2u * _OMEGA_R + _OMEGA_E))
+#define _SCA_PERM ((_VEC_N + 3u) / 4u)
 #define _DOM_G 0u
 #define _DOM_H 1u
 #define _DOM_I 2u
@@ -30,12 +34,15 @@
 #if MP_CRYPTO_HQC_OMEGA > MP_CRYPTO_HQC_OMEGA_R || MP_CRYPTO_HQC_OMEGA_E > MP_CRYPTO_HQC_OMEGA_R
 	#error HQC support scratch is sized from omega_r
 #endif
-#if defined(MP_CRYPTO_HQC_RAM) && (MP_CRYPTO_HQC_RAM + 0u < MP_CRYPTO_HQC_SCRATCH)
+#if defined(MP_CRYPTO_HQC_RAM) && (MP_CRYPTO_HQC_RAM + 0u < MP_CRYPTO_HQC_SCRATCH * MP_CRYPTO_HQC_SLOTS)
 	#ifdef MP_CRYPTO_SCA
-		#error MP_CRYPTO_HQC_RAM is below the masked scratch of this level: 39196, 72622 or 111870 bytes
+		#error MP_CRYPTO_HQC_RAM is below the masked scratch of this level times MP_CRYPTO_HQC_SLOTS
 	#else
-		#error MP_CRYPTO_HQC_RAM is below the scratch of this level: 22938, 44508 or 70026 bytes
+		#error MP_CRYPTO_HQC_RAM is below the scratch of this level times MP_CRYPTO_HQC_SLOTS
 	#endif
+#endif
+#if _SCA_ENC > _SCA_STREAM
+	#error HQC encryption stream exceeds the masked sample buffer
 #endif
 
 #if MP_CRYPTO_HQC_LEVEL == 1

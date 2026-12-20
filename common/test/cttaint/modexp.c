@@ -9,18 +9,18 @@
 #define SUPPORT_COMMON_CRYPTO_LOCK
 #define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_BN
+#define MP_CRYPTO_BN_TEST
 #include <mp.h>
 #include <crypto/lock.h>
 #include <crypto/bn.h>
 #include "harness.h"
 
 #include "../../crypto/lock/lock.c"
-#define _wide _bn_wide
 #include "../../crypto/bn/bn.c"
-#undef _wide
 
 int main(void) {
 	uint32_t base[8], exp[8], mod[8], out[8];
+	mp_crypto_lock_t key;
 	unsigned int i;
 
 	for(i = 0; i < 8; i++) {
@@ -33,7 +33,13 @@ int main(void) {
 	ct_public(mod, sizeof(mod));
 	ct_public(out, sizeof(out));
 	ct_poison(exp, sizeof(exp));
+	key = mp_crypto_bn_enter();
 	ct_sink_byte = (uint8_t)mp_crypto_bn_modexp(out, base, exp, 8, mod, 8);
 	ct_use(out, sizeof(out));
+	mp_crypto_bn_leave(key);
+	if(mp_crypto_bn_noslot) {
+		fprintf(stderr, "bn: %u calls without a slot\n", mp_crypto_bn_noslot);
+		return(1);
+	}
 	return(0);
 }

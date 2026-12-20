@@ -62,6 +62,11 @@
 		#error MP_CRYPTO_MLKEM_LEVEL must be 512, 768 or 1024
 	#endif
 
+	/** Workspaces. A caller on another core waits when every one is held. */
+	#ifndef MP_CRYPTO_MLKEM_SLOTS
+		#define MP_CRYPTO_MLKEM_SLOTS 1
+	#endif
+
 	/* Off unless the build asks. Only the MP_CRYPTO_SCA encapsulation path reads it. */
 	#ifndef MP_CRYPTO_SCA_ENCAPS
 		#define MP_CRYPTO_SCA_ENCAPS 0

@@ -26,11 +26,13 @@
 #include <stdint.h>
 #include <string.h>
 
+#define SUPPORT_COMMON_CRYPTO_LOCK
 #define SUPPORT_COMMON_CRYPTO_HASH_SHA256
 #define SUPPORT_COMMON_CRYPTO_CT
 #define MP_CRYPTO_SLH_DETERMINISTIC
 #define SUPPORT_COMMON_CRYPTO_SIGN_SLH
 #include <mp.h>
+#include <crypto/lock.h>
 #include <crypto/sha256.h>
 #include <crypto/slh.h>
 #include <hostcrypto.h>
@@ -46,6 +48,7 @@ void test_printk(const char *fmt, ...) {
 
 #include <crypto/ct.h>
 #include "../../../ct/ct.c"
+#include "../../../lock/lock.c"
 #include "../../../hash/sha256/sha256.c"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"

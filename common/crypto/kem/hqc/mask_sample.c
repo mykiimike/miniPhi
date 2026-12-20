@@ -133,18 +133,18 @@ static void _sca_accept_trial(mp_crypto_mask_rng_t *rng, uint32_t sup[][2], uint
 	mp_crypto_wipe(accept, sizeof(accept));
 }
 
-static void _sca_scatter(mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, uint32_t sup[][2], const uint32_t valid[][2], unsigned weight, int shuffle) {
+static void _sca_scatter(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, uint32_t sup[][2], const uint32_t valid[][2], unsigned weight, int shuffle) {
 	unsigned i, w, b, k;
 
 	memset(y0, 0, _NW * 8u);
 	memset(y1, 0, _NW * 8u);
 	if(shuffle)
-		_sca_order(rng, weight);
+		_sca_order(ws, rng, weight);
 	for(k = 0; k < weight; k++) {
 		uint32_t wi[2], bi[2];
 		uint64_t hot[2];
 
-		i = shuffle ? _sca_idx(k) : k;
+		i = shuffle ? _sca_idx(ws, k) : k;
 		wi[0] = sup[i][0] >> 6;
 		mp_crypto_mask_gap(0, 0);
 		wi[1] = sup[i][1] >> 6;
@@ -157,18 +157,18 @@ static void _sca_scatter(mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, 
 			pub[0] = b;
 			pub[1] = 0;
 			mp_crypto_mask_eq_mask(rng, eq, bi, pub);
-			_sca_store_dup(&_sca_hot[0][b], 0u - (eq[0] & 1u));
+			_sca_store_dup(&ws->sca_hot[0][b], 0u - (eq[0] & 1u));
 			mp_crypto_mask_gap(0, 0);
-			_sca_store_dup(&_sca_hot[1][b], 0u - (eq[1] & 1u));
+			_sca_store_dup(&ws->sca_hot[1][b], 0u - (eq[1] & 1u));
 		}
 		hot[0] = 0;
 		for(b = 0; b < 64u; b++)
-			hot[0] |= _onehot_pub(b) & _sca_hot[0][b];
+			hot[0] |= _onehot_pub(b) & ws->sca_hot[0][b];
 		mp_crypto_mask_gap(0, 0);
 		hot[1] = 0;
 		for(b = 0; b < 64u; b++)
-			hot[1] |= _onehot_pub(b) & _sca_hot[1][b];
-		mp_crypto_mask_gap(_sca_hot, sizeof(_sca_hot));
+			hot[1] |= _onehot_pub(b) & ws->sca_hot[1][b];
+		mp_crypto_mask_gap(ws->sca_hot, sizeof(ws->sca_hot));
 		if(valid) {
 			uint64_t vm[2], masked[2];
 
@@ -192,36 +192,36 @@ static void _sca_scatter(mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, 
 			mp_crypto_mask_gap(0, 0);
 			_sca_store_dup(&em[1], eq[1]);
 			mp_crypto_mask_and64(rng, bit, hot, em);
-			_sca_acc[w] = bit[0];
+			ws->sca_acc[w] = bit[0];
 			mp_crypto_mask_gap(0, 0);
-			_sca_rot[w] = bit[1];
+			ws->sca_rot[w] = bit[1];
 		}
 		mp_crypto_mask_gap(0, 0);
 		for(w = 0; w < _NW; w++)
-			y0[w] ^= _sca_acc[w];
+			y0[w] ^= ws->sca_acc[w];
 		mp_crypto_mask_gap(0, 0);
 		for(w = 0; w < _NW; w++)
-			y1[w] ^= _sca_rot[w];
-		mp_crypto_mask_gap(_sca_acc, sizeof(_sca_acc));
-		mp_crypto_mask_gap(_sca_rot, sizeof(_sca_rot));
+			y1[w] ^= ws->sca_rot[w];
+		mp_crypto_mask_gap(ws->sca_acc, sizeof(ws->sca_acc));
+		mp_crypto_mask_gap(ws->sca_rot, sizeof(ws->sca_rot));
 	}
-	_sca_refresh_vec(rng, y0, y1);
+	_sca_refresh_vec(ws, rng, y0, y1);
 	y0[_NW - 1] &= (uint64_t)_RED;
 	mp_crypto_mask_gap(0, 0);
 	y1[_NW - 1] &= (uint64_t)_RED;
 	MP_CRYPTO_MASK_PROBE((uint32_t)y0[0]);
 }
 
-static void _sca_sample(mp_crypto_mask_rng_t *rng, const uint8_t *rnd0, const uint8_t *rnd1, uint64_t *y0, uint64_t *y1, unsigned weight) {
+static void _sca_sample(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, const uint8_t *rnd0, const uint8_t *rnd1, uint64_t *y0, uint64_t *y1, unsigned weight) {
 	uint32_t sup[MP_CRYPTO_HQC_OMEGA_R][2];
 	unsigned i, j, k;
 
 	memset(sup, 0, sizeof(sup));
-	_sca_order(rng, weight);
+	_sca_order(ws, rng, weight);
 	for(k = 0; k < weight; k++) {
 		uint32_t a[2], hi[2], pub[2];
 
-		i = _sca_idx(k);
+		i = _sca_idx(ws, k);
 		_sca_load4(a, rnd0, rnd1, 4u * i);
 		mp_crypto_mask_mulhi(rng, hi, a, _N - (uint32_t)i);
 		pub[0] = (uint32_t)i;
@@ -256,12 +256,12 @@ static void _sca_sample(mp_crypto_mask_rng_t *rng, const uint8_t *rnd0, const ui
 			mp_crypto_wipe(found, sizeof(found));
 		}
 	}
-	_sca_scatter(rng, y0, y1, sup, 0, weight, 1);
+	_sca_scatter(ws, rng, y0, y1, sup, 0, weight, 1);
 	mp_crypto_wipe(sup, sizeof(sup));
 }
 
 /* bad receives Boolean shares of an all-ones mask on exhaustion. */
-static void _sca_sample1(mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, const uint8_t *b0, const uint8_t *b1, unsigned nbytes, const uint32_t *start, uint32_t *used_out, uint32_t bad[2]) {
+static void _sca_sample1(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, const uint8_t *b0, const uint8_t *b1, unsigned nbytes, const uint32_t *start, uint32_t *used_out, uint32_t bad[2]) {
 	const uint32_t weight[2] = { _OMEGA, 0 };
 	uint32_t sup[MP_CRYPTO_HQC_OMEGA][2];
 	uint32_t valid[MP_CRYPTO_HQC_OMEGA][2];
@@ -290,7 +290,7 @@ static void _sca_sample1(mp_crypto_mask_rng_t *rng, uint64_t *y0, uint64_t *y1, 
 		_sca_accept_trial(rng, sup, valid, acc, used, cand);
 		mp_crypto_wipe(cand, sizeof(cand));
 	}
-	_sca_scatter(rng, y0, y1, sup, valid, _OMEGA, 0);
+	_sca_scatter(ws, rng, y0, y1, sup, valid, _OMEGA, 0);
 	if(used_out) {
 		used_out[0] = used[0];
 		mp_crypto_mask_gap(0, 0);

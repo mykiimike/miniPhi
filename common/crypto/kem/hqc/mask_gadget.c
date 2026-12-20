@@ -1,27 +1,11 @@
 /* Included from mask.c. Shares, refresh, field arithmetic and selections. */
 
-static uint64_t _sca_acc[_NW];
-static uint64_t _sca_rot[_NW];
-static uint64_t _sca_s0[_NW];
-static uint64_t _sca_s1[_NW];
-static uint64_t _sca_hot[2][64];
-static uint32_t _rm_a[2][128];
-static uint32_t _rm_b[2][128];
-
 #define _OFF_SEED1 32u
 #define _OFF_EK 64u
-#define _SCA_STREAM (2u * _TRIALS * 3u)
-#define _SCA_ENC (4u * (2u * _OMEGA_R + _OMEGA_E))
-#define _SCA_PERM ((_VEC_N + 3u) / 4u)
 
-#if _SCA_ENC > _SCA_STREAM
-	#error HQC encryption stream exceeds the masked sample buffer
-#endif
 #if _K > 32u || _T > 29u
 	#error HQC masked decoder arrays are sized for these levels
 #endif
-
-static uint8_t _sca_rnd[2][_SCA_STREAM];
 
 static uint32_t _bit64(uint64_t w, uint32_t b) {
 	uint32_t lo = (uint32_t)w;
@@ -39,55 +23,55 @@ static uint8_t _byte_at(const uint64_t *in, unsigned i) {
 	return((uint8_t)(w >> s));
 }
 
-/* Same refresh on the n-bit vector. Masks sit in _sca_rot, which the
+/* Same refresh on the n-bit vector. Masks sit in sca_rot, which the
  * product uses only after sampling has finished. */
-static void _sca_refresh_vec(mp_crypto_mask_rng_t *rng, uint64_t *a, uint64_t *b) {
+static void _sca_refresh_vec(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, uint64_t *a, uint64_t *b) {
 	unsigned w;
 
 	for(w = 0; w < _NW; w++) {
 		uint64_t m = ((uint64_t)mp_crypto_mask_word(rng) << 32) | mp_crypto_mask_word(rng);
 
-		_sca_rot[w] = m;
+		ws->sca_rot[w] = m;
 		a[w] = mp_ct_barrier64(a[w] ^ m);
 	}
 	mp_crypto_mask_gap(0, 0);
 	for(w = 0; w < _NW; w++)
-		b[w] = mp_ct_barrier64(b[w] ^ _sca_rot[w]);
-	mp_crypto_mask_gap(_sca_rot, sizeof(_sca_rot));
+		b[w] = mp_ct_barrier64(b[w] ^ ws->sca_rot[w]);
+	mp_crypto_mask_gap(ws->sca_rot, sizeof(ws->sca_rot));
 }
 
 #if MP_CRYPTO_SCA_SHUFFLE
-static uint16_t _sca_perm[_SCA_PERM];
-
-static void _sca_order(mp_crypto_mask_rng_t *rng, unsigned n) {
-	mp_crypto_mask_shuffle(rng, _sca_perm, n);
+static void _sca_order(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, unsigned n) {
+	mp_crypto_mask_shuffle(rng, ws->sca_perm, n);
 }
 
-static unsigned _sca_idx(unsigned k) {
-	return(_sca_perm[k]);
+static unsigned _sca_idx(struct _hqc_ws *ws, unsigned k) {
+	return(ws->sca_perm[k]);
 }
 #else
-static void _sca_order(mp_crypto_mask_rng_t *rng, unsigned n) {
+static void _sca_order(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, unsigned n) {
+	(void)ws;
 	(void)rng;
 	(void)n;
 }
 
-static unsigned _sca_idx(unsigned k) {
+static unsigned _sca_idx(struct _hqc_ws *ws, unsigned k) {
+	(void)ws;
 	return(k);
 }
 #endif
 
-static void _sca_wipe_bufs(void) {
-	mp_crypto_wipe(_sca_acc, sizeof(_sca_acc));
-	mp_crypto_wipe(_sca_rot, sizeof(_sca_rot));
-	mp_crypto_wipe(_sca_s0, sizeof(_sca_s0));
-	mp_crypto_wipe(_sca_s1, sizeof(_sca_s1));
-	mp_crypto_wipe(_sca_hot, sizeof(_sca_hot));
-	mp_crypto_wipe(_rm_a, sizeof(_rm_a));
-	mp_crypto_wipe(_rm_b, sizeof(_rm_b));
-	mp_crypto_wipe(_sca_rnd, sizeof(_sca_rnd));
+static void _sca_wipe_bufs(struct _hqc_ws *ws) {
+	mp_crypto_wipe(ws->sca_acc, sizeof(ws->sca_acc));
+	mp_crypto_wipe(ws->sca_rot, sizeof(ws->sca_rot));
+	mp_crypto_wipe(ws->sca_s0, sizeof(ws->sca_s0));
+	mp_crypto_wipe(ws->sca_s1, sizeof(ws->sca_s1));
+	mp_crypto_wipe(ws->sca_hot, sizeof(ws->sca_hot));
+	mp_crypto_wipe(ws->rm_a, sizeof(ws->rm_a));
+	mp_crypto_wipe(ws->rm_b, sizeof(ws->rm_b));
+	mp_crypto_wipe(ws->sca_rnd, sizeof(ws->sca_rnd));
 #if MP_CRYPTO_SCA_SHUFFLE
-	mp_crypto_wipe(_sca_perm, sizeof(_sca_perm));
+	mp_crypto_wipe(ws->sca_perm, sizeof(ws->sca_perm));
 #endif
 }
 
@@ -122,8 +106,6 @@ static void _rotl1(uint64_t *a) {
 	a[_NW - 1] = ((a[_NW - 1] << 1) | in) & (uint64_t)_RED;
 }
 
-static int _sca_mul_probe = 1;
-
 /* Both halves, without a widening multiply: Cortex-M3 UMULL is variable time. */
 static void _sca_xor_masked(uint64_t *o, const uint64_t *a, uint32_t m) {
 	uint32_t lo = (uint32_t)(*a) & m;
@@ -143,35 +125,35 @@ static void _sca_store_dup(uint64_t *d, uint32_t m) {
 	memcpy(d, h, sizeof(h));
 }
 
-static void _sca_mul_vec(uint64_t *o, const uint64_t *dense, const uint64_t *y) {
+static void _sca_mul_vec(struct _hqc_ws *ws, uint64_t *o, const uint64_t *dense, const uint64_t *y) {
 	uint32_t i, w;
 
 	memset(o, 0, _NW * 8u);
 	for(w = 0; w < _NW; w++)
-		_sca_rot[w] = dense[w];
-	_sca_rot[_NW - 1] &= (uint64_t)_RED;
+		ws->sca_rot[w] = dense[w];
+	ws->sca_rot[_NW - 1] &= (uint64_t)_RED;
 	for(i = 0; i < _N; i++) {
 		uint32_t m32 = 0u - _bit64(y[i >> 6], i & 63u);
 
 		for(w = 0; w < _NW; w++)
-			_sca_xor_masked(&o[w], &_sca_rot[w], m32);
-		_rotl1(_sca_rot);
-		if(_sca_mul_probe && (i & 255u) == 0u)
+			_sca_xor_masked(&o[w], &ws->sca_rot[w], m32);
+		_rotl1(ws->sca_rot);
+		if(ws->sca_mul_probe && (i & 255u) == 0u)
 			MP_CRYPTO_MASK_PROBE((uint32_t)o[0]);
 	}
 	o[_NW - 1] &= (uint64_t)_RED;
-	if(_sca_mul_probe)
+	if(ws->sca_mul_probe)
 		MP_CRYPTO_MASK_PROBE((uint32_t)o[0]);
-	mp_crypto_mask_gap(_sca_rot, sizeof(_sca_rot));
+	mp_crypto_mask_gap(ws->sca_rot, sizeof(ws->sca_rot));
 }
 
 /* Two products by the same public vector. A fresh mask word sits between them so the probe distance is not HD of the two shares. */
-static void _sca_mul_pair(mp_crypto_mask_rng_t *rng, uint64_t *o0, uint64_t *o1, const uint64_t *dense, const uint64_t *y0, const uint64_t *y1) {
-	_sca_mul_probe = 1;
-	_sca_mul_vec(o0, dense, y0);
-	_sca_mul_probe = 0;
-	_sca_mul_vec(o1, dense, y1);
-	_sca_mul_probe = 1;
+static void _sca_mul_pair(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, uint64_t *o0, uint64_t *o1, const uint64_t *dense, const uint64_t *y0, const uint64_t *y1) {
+	ws->sca_mul_probe = 1;
+	_sca_mul_vec(ws, o0, dense, y0);
+	ws->sca_mul_probe = 0;
+	_sca_mul_vec(ws, o1, dense, y1);
+	ws->sca_mul_probe = 1;
 	MP_CRYPTO_MASK_PROBE(mp_crypto_mask_word(rng));
 	(void)rng;
 }

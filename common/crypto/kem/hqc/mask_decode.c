@@ -23,14 +23,14 @@ static void _sca_abs(mp_crypto_mask_rng_t *rng, uint32_t absv[2], uint32_t val[2
 	absv[1] = val[1] ^ mand[1];
 }
 
-static void _sca_rm_symbol(mp_crypto_mask_rng_t *rng, uint8_t *b0, uint8_t *b1, const uint64_t *c0, const uint64_t *c1, unsigned sym) {
+static void _sca_rm_symbol(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, uint8_t *b0, uint8_t *b1, const uint64_t *c0, const uint64_t *c1, unsigned sym) {
 	uint32_t (*src)[128];
 	uint32_t (*dst)[128];
 	uint32_t best_abs[2], best_val[2], best_idx[2];
 	unsigned k, copy, pass, i;
 	unsigned base = sym * _MULT * 2u;
-	uint8_t *bits0 = _sca_rnd[0];
-	uint8_t *bits1 = _sca_rnd[1];
+	uint8_t *bits0 = ws->sca_rnd[0];
+	uint8_t *bits1 = ws->sca_rnd[1];
 
 	for(k = 0; k < 128u; k++) {
 		unsigned part = k >> 5;
@@ -65,14 +65,14 @@ static void _sca_rm_symbol(mp_crypto_mask_rng_t *rng, uint8_t *b0, uint8_t *b1, 
 			mp_crypto_mask_gap(0, 0);
 			sum1 += 0u - 2u * sh[1];
 		}
-		_rm_a[0][k] = sum0;
+		ws->rm_a[0][k] = sum0;
 		mp_crypto_mask_gap(0, 0);
-		_rm_a[1][k] = sum1;
+		ws->rm_a[1][k] = sum1;
 	}
 	mp_crypto_mask_gap(bits0, 128u * _MULT);
 	mp_crypto_mask_gap(bits1, 128u * _MULT);
-	src = _rm_a;
-	dst = _rm_b;
+	src = ws->rm_a;
+	dst = ws->rm_b;
 	for(pass = 0; pass < 7u; pass++) {
 		for(i = 0; i < 64u; i++) {
 			dst[0][i] = src[0][2u * i] + src[0][2u * i + 1u];
@@ -159,16 +159,15 @@ static void _sca_eval(uint32_t y[2], const uint32_t poly[][2], unsigned deg, uin
 	y[1] = y1;
 }
 
-static void _sca_rs_syndrome(mp_crypto_mask_rng_t *rng, uint32_t S[][2], const uint32_t c[][2]) {
+static void _sca_rs_syndrome(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, uint32_t S[][2], const uint32_t c[][2]) {
 	unsigned i, j, k;
 
-	_gf_table();
-	_sca_order(rng, 2u * _T);
+	_sca_order(ws, rng, 2u * _T);
 	for(k = 0; k < 2u * _T; k++) {
 		uint8_t x;
 		uint32_t y0 = 0, y1 = 0;
 
-		i = _sca_idx(k);
+		i = _sca_idx(ws, k);
 		x = _exp[i + 1u];
 		for(j = _N1; j-- > 0;)
 			y0 = _gf_mul((uint8_t)y0, x) ^ (c[j][0] & 0xffu);
@@ -332,7 +331,7 @@ static void _sca_batch_inv(mp_crypto_mask_rng_t *rng, uint32_t inv[][2], const u
 	mp_crypto_wipe(suffix, sizeof(suffix));
 }
 
-static void _sca_rs_correct(mp_crypto_mask_rng_t *rng, uint8_t *m0, uint8_t *m1, const uint32_t cdw[][2], const uint32_t S[][2], const uint32_t sigma[][2]) {
+static void _sca_rs_correct(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, uint8_t *m0, uint8_t *m1, const uint32_t cdw[][2], const uint32_t S[][2], const uint32_t sigma[][2]) {
 	uint32_t z[_T + 1u][2], odd[_T + 1u][2];
 	uint32_t num[32][2], den[32][2], invden[32][2], root[32][2];
 	unsigned i, j, k;
@@ -362,13 +361,13 @@ static void _sca_rs_correct(mp_crypto_mask_rng_t *rng, uint8_t *m0, uint8_t *m1,
 		odd[i][0] = sigma[i][0] & 0xffu;
 		odd[i][1] = sigma[i][1] & 0xffu;
 	}
-	_sca_order(rng, _K);
+	_sca_order(ws, rng, _K);
 	for(k = 0; k < _K; k++) {
 		unsigned pos;
 		uint8_t beta;
 		uint32_t yv[2];
 
-		i = _sca_idx(k);
+		i = _sca_idx(ws, k);
 		pos = (_N1 - _K) + i;
 		beta = _exp[255u - pos];
 		_sca_eval(yv, sigma, _T, beta);
@@ -403,33 +402,33 @@ static void _sca_rs_correct(mp_crypto_mask_rng_t *rng, uint8_t *m0, uint8_t *m1,
 	mp_crypto_wipe(root, sizeof(root));
 }
 
-static void _sca_rs_decode(mp_crypto_mask_rng_t *rng, uint8_t *m0, uint8_t *m1, uint32_t cdw[][2]) {
+static void _sca_rs_decode(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, uint8_t *m0, uint8_t *m1, uint32_t cdw[][2]) {
 	uint32_t S[2u * _T][2], sigma[_T + 1u][2];
 
-	_sca_rs_syndrome(rng, S, cdw);
+	_sca_rs_syndrome(ws, rng, S, cdw);
 	MP_CRYPTO_MASK_PROBE(S[0][0]);
 	_sca_rs_elp(rng, sigma, S);
-	_sca_rs_correct(rng, m0, m1, cdw, S, sigma);
+	_sca_rs_correct(ws, rng, m0, m1, cdw, S, sigma);
 	MP_CRYPTO_MASK_PROBE(m0[0]);
 	mp_crypto_wipe(S, sizeof(S));
 	mp_crypto_wipe(sigma, sizeof(sigma));
 }
 
-static void _sca_decode(mp_crypto_mask_rng_t *rng, uint8_t *m0, uint8_t *m1, const uint64_t *c0, const uint64_t *c1) {
+static void _sca_decode(struct _hqc_ws *ws, mp_crypto_mask_rng_t *rng, uint8_t *m0, uint8_t *m1, const uint64_t *c0, const uint64_t *c1) {
 	uint32_t cdw[_N1][2];
 	unsigned i, k;
 
-	_sca_order(rng, _N1);
+	_sca_order(ws, rng, _N1);
 	for(k = 0; k < _N1; k++) {
 		uint8_t b0, b1;
 
-		i = _sca_idx(k);
-		_sca_rm_symbol(rng, &b0, &b1, c0, c1, i);
+		i = _sca_idx(ws, k);
+		_sca_rm_symbol(ws, rng, &b0, &b1, c0, c1, i);
 		cdw[i][0] = b0;
 		mp_crypto_mask_gap(0, 0);
 		cdw[i][1] = b1;
 	}
-	_sca_rs_decode(rng, m0, m1, cdw);
+	_sca_rs_decode(ws, rng, m0, m1, cdw);
 	mp_crypto_wipe(cdw, sizeof(cdw));
 }
 

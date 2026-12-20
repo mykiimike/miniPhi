@@ -1,10 +1,10 @@
 export const phi = {
 	kind: "module",
-	name: "HQC",
+	name: "CRYPTO_KEM_HQC",
 	label: "HQC",
 	group: ["crypto", "kem"],
 	pqc: true,
-	description: "HQC-KEM, specification v5.1, parameter sets HQC-1, HQC-3 and HQC-5. MP_CRYPTO_HQC_LEVEL picks the set, default 1. The registered label is HQC-1, HQC-3 or HQC-5. A seed is the 32-byte seed_kem that key generation draws from the RNG. Encapsulation coins are the message (16, 24 or 32 bytes) then the 16-byte salt, which is the order encapsulation draws them. mp_crypto_hqc_encaps takes those coins from the caller. mp_crypto_hqc_encaps_rng draws them in one call and wipes them. A failed draw returns 0 and writes nothing. The public key is seed_ek || s (2241, 4514 or 7237 bytes), the secret key is seed_kem (32 bytes), the ciphertext is u || v || salt (4433, 8978 or 14421 bytes) and the shared secret is 32 bytes. Rejection sampling of the secret vectors x and y reads a fixed budget of 4*omega candidates, so the squeeze count does not depend on the seed. A product by a secret sparse polynomial scans every word. Field multiplication is bit-serial and does not index a table by a secret. Needs SHAKE. One operation at a time. mp_crypto_hqc_decaps_fuse() is the fuse path, role MP_CRYPTO_FUSE_HQC. Nothing here burns a fuse. MP_CRYPTO_HQC_RAM must be at least the scratch of the selected level. Unmasked that is 22938, 44508 or 70026 bytes; with MP_CRYPTO_SCA it is 39196, 72622 or 111870. The default is the HQC-1 unmasked scratch. With MP_CRYPTO_SCA the stored private key is two 32-byte shares of seed_kem followed by the public key, and export returns the 32-byte seed_kem.",
+	description: "HQC-KEM, specification v5.1, parameter sets HQC-1, HQC-3 and HQC-5. MP_CRYPTO_HQC_LEVEL picks the set, default 1. The registered label is HQC-1, HQC-3 or HQC-5. A seed is the 32-byte seed_kem that key generation draws from the RNG. Encapsulation coins are the message (16, 24 or 32 bytes) then the 16-byte salt, which is the order encapsulation draws them. mp_crypto_hqc_encaps takes those coins from the caller. mp_crypto_hqc_encaps_rng draws them in one call and wipes them. A failed draw returns 0 and writes nothing. The public key is seed_ek || s (2241, 4514 or 7237 bytes), the secret key is seed_kem (32 bytes), the ciphertext is u || v || salt (4433, 8978 or 14421 bytes) and the shared secret is 32 bytes. Rejection sampling of the secret vectors x and y reads a fixed budget of 4*omega candidates, so the squeeze count does not depend on the seed. A product by a secret sparse polynomial scans every word. Field multiplication is bit-serial and does not index a table by a secret. Needs SHAKE. MP_CRYPTO_HQC_SLOTS workspaces run at once on different cores; a caller waits for a free one. mp_crypto_hqc_decaps_fuse() is the fuse path, role MP_CRYPTO_FUSE_HQC. Nothing here burns a fuse. MP_CRYPTO_HQC_RAM must be at least the scratch of the selected level times MP_CRYPTO_HQC_SLOTS. Unmasked that is 22938, 44508 or 70026 bytes; with MP_CRYPTO_SCA it is 39196, 72622 or 111870. The default is the HQC-1 unmasked scratch. With MP_CRYPTO_SCA the stored private key is two 32-byte shares of seed_kem followed by the public key, and export returns the 32-byte seed_kem.",
 	specs: {
 		standard: ["HQC v5.1"],
 		security: "128 / 192 / 256 bit",
@@ -14,10 +14,10 @@ export const phi = {
 	},
 	sca: {
 		status: "masked",
-		note: "HQC-KEM v5.1. Decapsulation stores seed_kem as two Boolean shares and refreshes them on every call. seed_pke, sigma and seed_dk are re-derived with masked Keccak and are not stored. y is the first fixed-weight sample of seed_dk: a fixed budget of 4*omega three-byte candidates, the rejection decision on shares, and the secret byte offset of x is not opened. u*y is the two products u*y0 and u*y1. v-u*y stays shared. Reed-Muller gathers bits with the v5.1 byte reversal, maps each bit to a +/-1 arithmetic share, runs the Hadamard transform share by share, and selects the peak with masked comparisons. Reed-Solomon syndromes are linear over GF(2^8) with polynomial 0x11B. Berlekamp and the message-only correction use an ISW field product; the batch inverse replaces a zero through mp_crypto_mask_zero_mask and never indexes a table by a share. Re-encryption samples r2, e and r1 on shares. The ciphertext check stays masked and selects K' or K_bar; only the 32-byte shared secret is unmasked. The stored key is seed0 || seed1 || ek. ek is a public cache and is not exported. mp_crypto_hqc_priv_export returns seed_kem. mp_crypto_hqc_decaps_to writes the refreshed shares and the same ek into a second buffer. Key generation samples y then x on shares and opens seed_ek and s. With MP_CRYPTO_SCA_ENCAPS, encapsulation keeps the message on shares and opens the ciphertext and the shared secret. mp_crypto_hqc_encaps still receives the message in the clear and splits it. mp_crypto_hqc_encaps_rng keeps the message as two shares; the salt is drawn in the clear. Without the option encapsulation stays unmasked. MP_CRYPTO_SCA_SHUFFLE reorders support2 slots before collision repair, Reed-Muller symbols, syndromes, Chien positions and the ciphertext comparison. Rejection trials and Berlekamp stay in order. No entropy fails the operation and writes nothing. The fuse path is unchanged. First order.",
+		note: "HQC-KEM v5.1. Decapsulation stores seed_kem as two Boolean shares and refreshes them on every call. seed_pke, sigma and seed_dk are re-derived with masked Keccak and are not stored. y is the first fixed-weight sample of seed_dk: a fixed budget of 4*omega three-byte candidates, the rejection decision on shares, and the secret byte offset of x is not opened. u*y is the two products u*y0 and u*y1. v-u*y stays shared. Reed-Muller gathers bits with the v5.1 byte reversal, maps each bit to a +/-1 arithmetic share, runs the Hadamard transform share by share, and selects the peak with masked comparisons. Reed-Solomon syndromes are linear over GF(2^8) with polynomial 0x11B. Berlekamp and the message-only correction use an ISW field product; the batch inverse replaces a zero through mp_crypto_mask_zero_mask and never indexes a table by a share. Re-encryption samples r2, e and r1 on shares. The ciphertext check stays masked and selects K' or K_bar; only the 32-byte shared secret is unmasked. The stored key is seed0 || seed1 || ek. ek is a public cache and is not exported. mp_crypto_hqc_priv_export returns seed_kem. mp_crypto_hqc_decaps_to writes the refreshed shares and the recomputed ek into a second buffer. Decapsulation recomputes ek from the shares (seed_ek from I, then y and x on one stream, s = x + h*y opened) and uses that ek for H and re-encryption, never the stored cache. The cache compare is public. When the bytes differ, the output slot's cache is replaced with the recomputed ek, including an in-place decapsulation; an honest ciphertext still yields K'. x's exhaustion mask is OR'd into the ciphertext difference, as y's is. The equality of that re-encryption is reduced twice and the accept masks are ANDed, so one skipped reduction cannot force K'. Persistent storage must keep two slots and a sequence counter and call mp_crypto_hqc_decaps_to, publishing the new slot only after YES: an in-place refresh can tear. A torn ek cache is harmless. A torn share pair is a wrong seed, which the caller detects by not switching slots. There is no per-share checksum; it would grow the masked key, and a failed check cannot build J. mp_crypto_hqc_priv_export reads both shares while it holds a workspace. Key generation samples y then x on shares and opens seed_ek and s. With MP_CRYPTO_SCA_ENCAPS, encapsulation keeps the message on shares and opens the ciphertext and the shared secret. mp_crypto_hqc_encaps still receives the message in the clear and splits it. mp_crypto_hqc_encaps_rng keeps the message as two shares; the salt is drawn in the clear. Without the option encapsulation stays unmasked. MP_CRYPTO_SCA_SHUFFLE reorders support2 slots before collision repair, Reed-Muller symbols, syndromes, Chien positions and the ciphertext comparison. Rejection trials and Berlekamp stay in order. No entropy fails the operation and writes nothing. The fuse path is unchanged. First order.",
 	},
 	define: "SUPPORT_COMMON_CRYPTO_KEM_HQC",
-	requires: ["SHAKE", "LOCK", "CT", "MASK", "RNG"],
+	requires: ["CRYPTO_HASH_SHAKE", "CRYPTO_LOCK", "CRYPTO_CT", "CRYPTO_MASK", "CRYPTO_RNG"],
 	sources: ["hqc.c"],
 	headers: ["hqc.h"],
 	headerDir: "crypto",
@@ -31,6 +31,15 @@ export const phi = {
 			default: "1",
 		},
 		{
+			name: "MP_CRYPTO_HQC_SLOTS",
+			label: "workspaces: operations on different cores at once",
+			description: "A caller never fails for lack of one, it waits",
+			type: "number",
+			default: 1,
+			min: 1,
+			max: 4,
+		},
+		{
 			name: "MP_CRYPTO_HQC_RAM",
 			label: "RAM",
 			type: "number",
@@ -41,7 +50,7 @@ export const phi = {
 			ram: true,
 		},
 	],
-	tests: ["test/vec.c", "test/f3.c", "test/f5.c", "test/hqc1.c", "test/hqc3.c", "test/hqc5.c"],
+	tests: ["test/vec.c", "test/f3.c", "test/f5.c", "test/hqc1.c", "test/hqc3.c", "test/hqc5.c", "test/smp.c"],
 	tvla: ["test/tvla.c"],
 	ctlint: {},
 }

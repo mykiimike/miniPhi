@@ -52,8 +52,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
-#include "../../../../task/task.c"
-#include "../../../../task/sched/preempt.c"
+#include <system/task/task.c>
+#include <system/task/sched/preempt.c>
 #include "../../../ct/ct.c"
 #include "../../../hash/sha256/sha256.c"
 #include "../../../lock/lock.c"
@@ -169,16 +169,27 @@ static int _i32(void) {
 
 static int _ots(void) {
 	uint8_t K[MP_CRYPTO_LMS_N];
+	unsigned int slot;
+	mp_crypto_lock_t key;
+	struct _lms_ws *ws;
+	int rc;
 
+	key = mp_crypto_pool_take(&_lms_pool, &slot);
+	ws = &_lms_ws[slot];
 #ifdef MP_CRYPTO_SCA
-	if(_sca_begin(rfc8554_nist_ots_I, rfc8554_nist_ots_seed) != TRUE)
+	if(_sca_begin(ws, rfc8554_nist_ots_I, rfc8554_nist_ots_seed) != TRUE) {
+		mp_crypto_pool_give(&_lms_pool, slot, key);
 		return(host_fail("lms ots sca"));
+	}
 #endif
-	_lmots_pub(K, rfc8554_nist_ots_I, rfc8554_nist_ots_q, rfc8554_nist_ots_seed);
+	_lmots_pub(ws, K, rfc8554_nist_ots_I, rfc8554_nist_ots_q, rfc8554_nist_ots_seed);
 #ifdef MP_CRYPTO_SCA
-	_sca_end();
+	_sca_end(ws);
 #endif
-	return(_eq("lms ots K", K, rfc8554_nist_ots_K, sizeof(K)));
+	mp_crypto_pool_give(&_lms_pool, slot, key);
+	rc = _eq("lms ots K", K, rfc8554_nist_ots_K, sizeof(K));
+	mp_crypto_wipe(K, sizeof(K));
+	return(rc);
 }
 
 int main(void) {

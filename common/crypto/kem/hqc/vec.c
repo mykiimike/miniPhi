@@ -1,20 +1,20 @@
 /* Included from hqc.c. Expander, sampling and the sparse product. */
 
-static void _xof_init(const uint8_t *seed, unsigned len) {
-	mp_crypto_shake256_init(&_xof);
-	mp_crypto_shake256_absorb(&_xof, seed, len);
-	mp_crypto_shake256_finalize(&_xof);
+static void _xof_init(struct _hqc_ws *ws, const uint8_t *seed, unsigned len) {
+	mp_crypto_shake256_init(&ws->xof);
+	mp_crypto_shake256_absorb(&ws->xof, seed, len);
+	mp_crypto_shake256_finalize(&ws->xof);
 }
 
-static void _xof_dom(const uint8_t *seed, unsigned len, uint8_t dom) {
-	mp_crypto_shake256_init(&_xof);
-	mp_crypto_shake256_absorb(&_xof, seed, len);
-	mp_crypto_shake256_absorb(&_xof, &dom, 1);
-	mp_crypto_shake256_finalize(&_xof);
+static void _xof_dom(struct _hqc_ws *ws, const uint8_t *seed, unsigned len, uint8_t dom) {
+	mp_crypto_shake256_init(&ws->xof);
+	mp_crypto_shake256_absorb(&ws->xof, seed, len);
+	mp_crypto_shake256_absorb(&ws->xof, &dom, 1);
+	mp_crypto_shake256_finalize(&ws->xof);
 }
 
-static void _squeeze(uint8_t *out, unsigned len) {
-	mp_crypto_shake256_squeeze(&_xof, out, len);
+static void _squeeze(struct _hqc_ws *ws, uint8_t *out, unsigned len) {
+	mp_crypto_shake256_squeeze(&ws->xof, out, len);
 }
 
 static void _hash_h(uint8_t out[32], const uint8_t *ek) {
@@ -106,7 +106,18 @@ static void _trunc(uint64_t *v) {
 }
 
 static uint32_t _eq32(uint32_t a, uint32_t b) {
-	return(1u ^ (((a - b) | (b - a)) >> 31));
+	return(mp_ct_barrier(1u ^ (((a - b) | (b - a)) >> 31)));
+}
+
+/* Both halves of a 0 or all-ones word. A uint64_t cast of that word is a long multiply on Cortex-M3. */
+static uint64_t _dup32(uint32_t m) {
+	uint32_t h[2];
+	uint64_t d;
+
+	h[0] = m;
+	h[1] = m;
+	memcpy(&d, h, sizeof(h));
+	return(d);
 }
 
 static uint64_t _bitmask(uint32_t pos) {
@@ -116,7 +127,7 @@ static uint64_t _bitmask(uint32_t pos) {
 	for(i = 0; i < 64; i++) {
 		uint64_t diff = (uint64_t)pos - (uint64_t)i;
 		uint64_t nz = (diff | (0ull - diff)) >> 63;
-		uint64_t eq = 0ull - (1ull - nz);
+		uint64_t eq = _dup32(mp_ct_mask(1u ^ (uint32_t)nz));
 
 		ret |= mask & eq;
 		mask <<= 1;
@@ -134,7 +145,7 @@ static void _xor_support(uint64_t *v, const uint32_t *support, unsigned weight) 
 			uint32_t index = support[j] >> 6;
 			uint32_t diff = (uint32_t)i - index;
 			uint32_t eq = 1u ^ ((diff | (0u - diff)) >> 31);
-			uint64_t mask = 0ull - (uint64_t)eq;
+			uint64_t mask = _dup32(mp_ct_mask(eq));
 
 			val |= _bitmask(support[j] & 63u) & mask;
 		}
@@ -148,7 +159,7 @@ static uint32_t _barrett(uint32_t x) {
 	uint32_t r = x - (uint32_t)mp_ct_mul(q, _N);
 	uint32_t reduce = ((r - _N) >> 31) ^ 1u;
 
-	r -= (0u - reduce) & _N;
+	r -= mp_ct_mask(reduce) & _N;
 	return(r);
 }
 
@@ -159,9 +170,9 @@ static void _bytes3(uint8_t out[3], const uint8_t *buf, unsigned n, unsigned idx
 	out[1] = 0;
 	out[2] = 0;
 	for(k = 0; k < n; k++) {
-		uint32_t m0 = 0u - _eq32((uint32_t)k, (uint32_t)idx);
-		uint32_t m1 = 0u - _eq32((uint32_t)k, (uint32_t)idx + 1u);
-		uint32_t m2 = 0u - _eq32((uint32_t)k, (uint32_t)idx + 2u);
+		uint32_t m0 = mp_ct_mask(_eq32((uint32_t)k, (uint32_t)idx));
+		uint32_t m1 = mp_ct_mask(_eq32((uint32_t)k, (uint32_t)idx + 1u));
+		uint32_t m2 = mp_ct_mask(_eq32((uint32_t)k, (uint32_t)idx + 2u));
 
 		out[0] |= (uint8_t)(buf[k] & (uint8_t)m0);
 		out[1] |= (uint8_t)(buf[k] & (uint8_t)m1);
@@ -182,7 +193,7 @@ static void _accept_one(uint32_t *support, unsigned weight, unsigned *i, uint32_
 	}
 	accept &= (found ^ 1u) & live;
 	for(j = 0; j < weight; j++) {
-		uint32_t m = 0u - (_eq32((uint32_t)j, (uint32_t)*i) & accept);
+		uint32_t m = mp_ct_mask(_eq32((uint32_t)j, (uint32_t)*i) & accept);
 
 		support[j] = (support[j] & ~m) | (candidate & m);
 	}
@@ -229,15 +240,15 @@ static uint32_t _take1_from(uint32_t *support, unsigned weight, const uint8_t *b
 	return(1u ^ _eq32(i, weight));
 }
 
-static void _support2(uint32_t *support, unsigned weight) {
+static void _support2(struct _hqc_ws *ws, uint32_t *support, unsigned weight) {
 	unsigned i, j;
 
-	_squeeze(_samp, 4u * weight);
+	_squeeze(ws, ws->samp, 4u * weight);
 	for(i = 0; i < weight; i++) {
-		uint32_t a = (uint32_t)_samp[4u * i]
-			| ((uint32_t)_samp[4u * i + 1u] << 8)
-			| ((uint32_t)_samp[4u * i + 2u] << 16)
-			| ((uint32_t)_samp[4u * i + 3u] << 24);
+		uint32_t a = (uint32_t)ws->samp[4u * i]
+			| ((uint32_t)ws->samp[4u * i + 1u] << 8)
+			| ((uint32_t)ws->samp[4u * i + 2u] << 16)
+			| ((uint32_t)ws->samp[4u * i + 3u] << 24);
 
 		support[i] = (uint32_t)i + (uint32_t)(mp_ct_mul(a, _N - (uint32_t)i) >> 32);
 	}
@@ -247,20 +258,20 @@ static void _support2(uint32_t *support, unsigned weight) {
 		for(j = i + 1u; j < weight; j++)
 			found |= _eq32(support[j], support[i]);
 		{
-			uint32_t mask = 0u - found;
+			uint32_t mask = mp_ct_mask(found);
 
 			support[i] = (mask & (uint32_t)i) ^ (~mask & support[i]);
 		}
 	}
 }
 
-static void _sample2(uint64_t *v, uint32_t *support, unsigned weight) {
+static void _sample2(struct _hqc_ws *ws, uint64_t *v, uint32_t *support, unsigned weight) {
 	memset(v, 0, _NW * 8u);
-	_support2(support, weight);
+	_support2(ws, support, weight);
 	_xor_support(v, support, weight);
 }
 
-static void _random(uint64_t *v) {
+static void _random(struct _hqc_ws *ws, uint64_t *v) {
 	uint8_t tmp[8];
 	unsigned off = 0;
 
@@ -271,7 +282,7 @@ static void _random(uint64_t *v) {
 
 		if(n > 8u)
 			n = 8u;
-		_squeeze(tmp, n);
+		_squeeze(ws, tmp, n);
 		for(i = 0; i < n; i++)
 			v[(off + i) >> 3] |= (uint64_t)tmp[i] << (8u * ((off + i) & 7u));
 		off += n;
@@ -287,7 +298,7 @@ static uint64_t _pick(const uint64_t *a, uint32_t idx) {
 	for(j = 0; j < _NW + 1u; j++) {
 		uint32_t diff = j ^ idx;
 		uint32_t nz = (diff | (uint32_t)-diff) >> 31;
-		uint64_t mask = 0ull - (uint64_t)(1u - nz);
+		uint64_t mask = _dup32(mp_ct_mask(1u ^ nz));
 
 		r |= a[j] & mask;
 	}
@@ -301,10 +312,10 @@ static void _shr64(uint32_t *lo, uint32_t *hi, uint32_t s) {
 	s = mp_ct_barrier(s);
 	l = s & 31u;
 	nz = (l | (0u - l)) >> 31;
-	cross = (*hi << ((0u - l) & 31u)) & (0u - nz);
+	cross = (*hi << ((0u - l) & 31u)) & mp_ct_mask(nz);
 	lo_s = (*lo >> l) | cross;
 	hi_s = *hi >> l;
-	ge = 0u - (s >> 5);
+	ge = mp_ct_mask(s >> 5);
 	*lo = (lo_s & ~ge) | ((*hi >> l) & ge);
 	*hi = hi_s & ~ge;
 }
@@ -316,22 +327,22 @@ static void _shl64(uint32_t *lo, uint32_t *hi, uint32_t s) {
 	s = mp_ct_barrier(s);
 	l = s & 31u;
 	nz = (l | (0u - l)) >> 31;
-	cross = (*lo >> ((0u - l) & 31u)) & (0u - nz);
+	cross = (*lo >> ((0u - l) & 31u)) & mp_ct_mask(nz);
 	hi_s = (*hi << l) | cross;
-	ge = 0u - (s >> 5);
+	ge = mp_ct_mask(s >> 5);
 	*hi = (hi_s & ~ge) | ((*lo << l) & ge);
 	*lo = (*lo << l) & ~ge;
-	kill = 0u - (s >> 6);
+	kill = mp_ct_mask(s >> 6);
 	*lo &= ~kill;
 	*hi &= ~kill;
 }
 
 /** 64 bits of the n-bit cycle, starting at secret bit s. */
-static uint64_t _window(uint32_t s) {
+static uint64_t _window(struct _hqc_ws *ws, uint32_t s) {
 	uint32_t w = s >> 6;
 	uint32_t b = s & 63u;
-	uint64_t lo = _pick(_ext, w);
-	uint64_t hi = _pick(_ext, w + 1u);
+	uint64_t lo = _pick(ws->ext, w);
+	uint64_t hi = _pick(ws->ext, w + 1u);
 	uint32_t lo0 = (uint32_t)lo;
 	uint32_t lo1 = (uint32_t)(lo >> 32);
 	uint32_t hi0 = (uint32_t)hi;
@@ -342,20 +353,20 @@ static uint64_t _window(uint32_t s) {
 	return((uint64_t)(lo0 | hi0) | ((uint64_t)(lo1 | hi1) << 32));
 }
 
-static void _extend(const uint64_t *a) {
+static void _extend(struct _hqc_ws *ws, const uint64_t *a) {
 	unsigned i;
 
 	for(i = 0; i < _NW; i++)
-		_ext[i] = a[i];
-	_ext[_NW - 1u] = (a[_NW - 1u] & _RED) | (a[0] << _R);
-	_ext[_NW] = a[0] >> (64u - _R);
+		ws->ext[i] = a[i];
+	ws->ext[_NW - 1u] = (a[_NW - 1u] & _RED) | (a[0] << _R);
+	ws->ext[_NW] = a[0] >> (64u - _R);
 }
 
 /** o = dense * x^{support[0]} + ... modulo x^n - 1. o may alias dense. */
-static void _mul(uint64_t *o, const uint64_t *dense, const uint32_t *support, unsigned weight) {
+static void _mul(struct _hqc_ws *ws, uint64_t *o, const uint64_t *dense, const uint32_t *support, unsigned weight) {
 	unsigned i, w;
 
-	_extend(dense);
+	_extend(ws, dense);
 	for(w = 0; w < _NW; w++)
 		o[w] = 0;
 	for(i = 0; i < weight; i++) {
@@ -366,7 +377,7 @@ static void _mul(uint64_t *o, const uint64_t *dense, const uint32_t *support, un
 			uint32_t over = 1u ^ (uint32_t)(((uint64_t)src - _N) >> 63);
 
 			src -= _N & (0u - over);
-			o[w] ^= _window(src);
+			o[w] ^= _window(ws, src);
 		}
 	}
 	o[_NW - 1u] &= _RED;

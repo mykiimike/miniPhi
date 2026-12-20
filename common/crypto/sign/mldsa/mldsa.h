@@ -63,6 +63,12 @@
 		#define MP_CRYPTO_MLDSA_LEVEL 2
 	#endif
 
+	/* Workspaces. One keeps every caller in turn; a caller never fails
+	 * for lack of one, it waits. Two cores may hold two slots at once. */
+	#ifndef MP_CRYPTO_MLDSA_SLOTS
+		#define MP_CRYPTO_MLDSA_SLOTS 1
+	#endif
+
 	#if MP_CRYPTO_MLDSA_LEVEL == 2
 		#define MP_CRYPTO_MLDSA_K    4
 		#define MP_CRYPTO_MLDSA_L    4

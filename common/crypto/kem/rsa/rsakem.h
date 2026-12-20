@@ -37,6 +37,11 @@
 	 * @{
 	 */
 
+	/** Workspaces so operations on different cores run at once. A caller never fails for lack of one; it waits. */
+	#ifndef MP_CRYPTO_RSA_KEM_SLOTS
+		#define MP_CRYPTO_RSA_KEM_SLOTS 1
+	#endif
+
 	#ifndef MP_CRYPTO_RSAKEM_KDF2
 		/* 0: shared secret is 32 bytes of SHAKE-256(z).
 		 * 1: ISO/IEC 18033-2 and RFC 5990 KDF2 with SHA-256,

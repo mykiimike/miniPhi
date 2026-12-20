@@ -29,6 +29,7 @@
 #define SUPPORT_COMMON_CRYPTO_LOCK
 #define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_BN
+#define MP_CRYPTO_BN_TEST
 #define MP_CRYPTO_RSA_BITS 3072
 
 #include <mp.h>
@@ -99,11 +100,11 @@ static uint32_t rnd(void) {
 }
 
 static void enter(void) {
-	held = mp_crypto_lock();
+	held = mp_crypto_bn_enter();
 }
 
 static void leave(void) {
-	mp_crypto_unlock(held);
+	mp_crypto_bn_leave(held);
 }
 
 static int stop(void) {
@@ -422,17 +423,21 @@ static int hex_words(uint32_t *a, int n, const char *hex) {
 
 static uint32_t scratch_or(void) {
 	uint32_t x = 0;
-	int i, j;
+	int s, i, j;
 
-	for(i = 0; i < MP_CRYPTO_BN_MAX * 2; i++)
-		x |= _div_q[i] | _div_num[i] | _wide[i];
-	for(i = 0; i < MP_CRYPTO_BN_MAX + 2; i++)
-		x |= _div_rem[i] | _div_den[i] | _div_sub[i];
-	for(j = 0; j < 8; j++)
-		for(i = 0; i < MP_CRYPTO_BN_MAX; i++)
-			x |= _w[j][i];
-	for(i = 0; i < MP_CRYPTO_BN_PRIME_MAX; i++)
-		x |= _nm1[i] | _odd[i] | _bound[i] | _witness[i] | _x[i];
+	for(s = 0; s < MP_CRYPTO_BN_SLOTS; s++) {
+		struct _bn_ws *ws = &_bn_ws[s];
+
+		for(i = 0; i < MP_CRYPTO_BN_MAX * 2; i++)
+			x |= ws->div_q[i] | ws->div_num[i] | ws->wide[i];
+		for(i = 0; i < MP_CRYPTO_BN_MAX + 2; i++)
+			x |= ws->div_rem[i] | ws->div_den[i] | ws->div_sub[i];
+		for(j = 0; j < 8; j++)
+			for(i = 0; i < MP_CRYPTO_BN_MAX; i++)
+				x |= ws->w[j][i];
+		for(i = 0; i < MP_CRYPTO_BN_PRIME_MAX; i++)
+			x |= ws->nm1[i] | ws->odd[i] | ws->bound[i] | ws->witness[i] | ws->x[i];
+	}
 	return(x);
 }
 
@@ -1617,6 +1622,26 @@ static void check_blind(void) {
 	expect(r[0] == 0xa5a5a5a5u && r[3] == 0xa5a5a5a5u, "blind wide r");
 }
 
+/* Outside enter every call that needs scratch is refused, not run on a
+ * shared copy. */
+static void refuse_check(void) {
+	uint32_t num[1] = { 5 }, den[1] = { 3 }, r[1], g[1];
+	unsigned int before = mp_crypto_bn_noslot;
+
+	r[0] = 0xffffffffu;
+	mp_crypto_bn_mod(r, num, 1, den, 1);
+	expect(r[0] == 0, "refused mod zeroes");
+	r[0] = 0xffffffffu;
+	expect(mp_crypto_bn_modexp(r, num, num, 1, den, 1) == FALSE && r[0] == 0, "refused modexp");
+	expect(mp_crypto_bn_modinv(r, num, den, 1) == FALSE, "refused modinv");
+	expect(mp_crypto_bn_mod_u32(num, 1, 3) == 0, "refused mod_u32");
+	g[0] = 0xffffffffu;
+	mp_crypto_bn_gcd(g, num, den, 1);
+	expect(g[0] == 0, "refused gcd");
+	expect(mp_crypto_bn_noslot - before == 5, "refused count");
+	mp_crypto_bn_noslot = before;
+}
+
 int main(void) {
 	int i;
 
@@ -1655,6 +1680,11 @@ int main(void) {
 		check_inv(MP_CRYPTO_BN_MAX, 1);
 	}
 done:
+	if(mp_crypto_bn_noslot) {
+		fprintf(stderr, "bn: %u calls without a slot\n", mp_crypto_bn_noslot);
+		failed++;
+	}
+	refuse_check();
 	printf("bn cases %d failed %d\n", cases, failed);
 	return(failed ? 1 : 0);
 }

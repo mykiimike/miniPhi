@@ -42,10 +42,9 @@ if(mp_crypto_sign_keypair("Ed25519", seed, 32, priv, pub) == TRUE) {
 }
 @endcode
 
-The caller owns every buffer. An RSA private key is MP_CRYPTO_SIGN_PRIV_MAX bytes,
-so this module keeps no context of its own. A new algorithm needs one line
-in the table below and mp_<algo>_sign_fuse(). That function calls the arch
-when the series declares the algorithm's accelerator.
+The caller owns every buffer, so this module keeps no context of its own.
+A new algorithm needs an entry in the table below. Its fuse callback is
+NULL when it does not support a fuse slot.
 
 @{
 */
@@ -65,8 +64,32 @@ static const mp_crypto_sign_algo_t _mp_crypto_sign_algos[] = {
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_ED25519
 	_MP_CRYPTO_SIGN_ENTRY(ed25519, "ED25519", "Ed25519", MP_CRYPTO_ED25519_PRIV, MP_CRYPTO_ED25519_PUB, MP_CRYPTO_ED25519_SIG, mp_crypto_ed25519_sign_to),
 #endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_EDDSA_ED448
+	{ "ED448", "Ed448", MP_CRYPTO_ED448_PRIV, MP_CRYPTO_ED448_PUB, MP_CRYPTO_ED448_SIG, mp_crypto_ed448_keypair, mp_crypto_ed448_sign, mp_crypto_ed448_verify, NULL, mp_crypto_ed448_sign_to },
+#endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P256
 	_MP_CRYPTO_SIGN_ENTRY(ecdsa_p256, "ECDSA_P256", "ECDSA P-256", MP_CRYPTO_ECDSA_P256_PRIV, MP_CRYPTO_ECDSA_P256_PUB, MP_CRYPTO_ECDSA_P256_SIG, mp_crypto_ecdsa_p256_sign_to),
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P384
+	{ "ECDSA_P384", "ECDSA P-384", MP_CRYPTO_ECDSA_P384_PRIV, MP_CRYPTO_ECDSA_P384_PUB, MP_CRYPTO_ECDSA_P384_SIG, mp_crypto_ecdsa_p384_keypair, mp_crypto_ecdsa_p384_sign, mp_crypto_ecdsa_p384_verify, NULL, mp_crypto_ecdsa_p384_sign_to },
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_P521
+	{ "ECDSA_P521", "ECDSA P-521", MP_CRYPTO_ECDSA_P521_PRIV, MP_CRYPTO_ECDSA_P521_PUB, MP_CRYPTO_ECDSA_P521_SIG, mp_crypto_ecdsa_p521_keypair, mp_crypto_ecdsa_p521_sign, mp_crypto_ecdsa_p521_verify, NULL, mp_crypto_ecdsa_p521_sign_to },
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_SM2
+	{ "SM2", "SM2", MP_CRYPTO_SM2_PRIV, MP_CRYPTO_SM2_PUB, MP_CRYPTO_SM2_SIG, mp_crypto_sm2_keypair, mp_crypto_sm2_sign, mp_crypto_sm2_verify, NULL, mp_crypto_sm2_sign_to },
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_SECP256K1
+	{ "ECDSA_SECP256K1", "ECDSA secp256k1", MP_CRYPTO_ECDSA_SECP256K1_PRIV, MP_CRYPTO_ECDSA_SECP256K1_PUB, MP_CRYPTO_ECDSA_SECP256K1_SIG, mp_crypto_ecdsa_secp256k1_keypair, mp_crypto_ecdsa_secp256k1_sign, mp_crypto_ecdsa_secp256k1_verify, NULL, mp_crypto_ecdsa_secp256k1_sign_to },
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_BRAINPOOLP256R1
+	{ "ECDSA_BRAINPOOLP256R1", "ECDSA brainpoolP256r1", MP_CRYPTO_ECDSA_BRAINPOOLP256R1_PRIV, MP_CRYPTO_ECDSA_BRAINPOOLP256R1_PUB, MP_CRYPTO_ECDSA_BRAINPOOLP256R1_SIG, mp_crypto_ecdsa_brainpoolp256r1_keypair, mp_crypto_ecdsa_brainpoolp256r1_sign, mp_crypto_ecdsa_brainpoolp256r1_verify, NULL, mp_crypto_ecdsa_brainpoolp256r1_sign_to },
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_BRAINPOOLP384R1
+	{ "ECDSA_BRAINPOOLP384R1", "ECDSA brainpoolP384r1", MP_CRYPTO_ECDSA_BRAINPOOLP384R1_PRIV, MP_CRYPTO_ECDSA_BRAINPOOLP384R1_PUB, MP_CRYPTO_ECDSA_BRAINPOOLP384R1_SIG, mp_crypto_ecdsa_brainpoolp384r1_keypair, mp_crypto_ecdsa_brainpoolp384r1_sign, mp_crypto_ecdsa_brainpoolp384r1_verify, NULL, mp_crypto_ecdsa_brainpoolp384r1_sign_to },
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_ECDSA_BRAINPOOLP512R1
+	{ "ECDSA_BRAINPOOLP512R1", "ECDSA brainpoolP512r1", MP_CRYPTO_ECDSA_BRAINPOOLP512R1_PRIV, MP_CRYPTO_ECDSA_BRAINPOOLP512R1_PUB, MP_CRYPTO_ECDSA_BRAINPOOLP512R1_SIG, mp_crypto_ecdsa_brainpoolp512r1_keypair, mp_crypto_ecdsa_brainpoolp512r1_sign, mp_crypto_ecdsa_brainpoolp512r1_verify, NULL, mp_crypto_ecdsa_brainpoolp512r1_sign_to },
 #endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_RSA
 	_MP_CRYPTO_SIGN_ENTRY(rsa, "RSA", "RSA", MP_CRYPTO_RSA_PRIV, MP_CRYPTO_RSA_PUB, MP_CRYPTO_RSA_SIG, NULL),
@@ -74,11 +97,20 @@ static const mp_crypto_sign_algo_t _mp_crypto_sign_algos[] = {
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_LMS
 	{ "LMS", "LMS (RFC 8554)", sizeof(mp_crypto_lms_priv_t), MP_CRYPTO_LMS_PUB, MP_CRYPTO_LMS_SIG, mp_crypto_lms_keypair, _mp_crypto_sign_lms, mp_crypto_lms_verify, mp_crypto_lms_sign_fuse, NULL },
 #endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_UOV
+	{ "UOV", "UOV", MP_CRYPTO_UOV_PRIV, MP_CRYPTO_UOV_PK, MP_CRYPTO_UOV_SIG, mp_crypto_uov_keypair, mp_crypto_uov_sign, mp_crypto_uov_verify, NULL, mp_crypto_uov_sign_to },
+#endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_SLH
 	_MP_CRYPTO_SIGN_ENTRY(slh, "SLH", "SLH-DSA (FIPS 205)", MP_CRYPTO_SLH_SK_SIZE, MP_CRYPTO_SLH_PK_SIZE, MP_CRYPTO_SLH_SIG_SIZE, NULL),
 #endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_MAYO
+	{ "MAYO", "MAYO", MP_CRYPTO_MAYO_PRIV, MP_CRYPTO_MAYO_PK_SIZE, MP_CRYPTO_MAYO_SIG_SIZE, mp_crypto_mayo_keypair, mp_crypto_mayo_sign, mp_crypto_mayo_verify, NULL, mp_crypto_mayo_sign_to },
+#endif
 #ifdef SUPPORT_COMMON_CRYPTO_SIGN_MLDSA
 	_MP_CRYPTO_SIGN_ENTRY(mldsa, "MLDSA", "ML-DSA (FIPS 204)", MP_CRYPTO_MLDSA_PRIV, MP_CRYPTO_MLDSA_PK_SIZE, MP_CRYPTO_MLDSA_SIG_SIZE, mp_crypto_mldsa_sign_to),
+#endif
+#ifdef SUPPORT_COMMON_CRYPTO_SIGN_FNDSA
+	{ "FNDSA", "FN-DSA", MP_CRYPTO_FNDSA_PRIV, MP_CRYPTO_FNDSA_PK_SIZE, MP_CRYPTO_FNDSA_SIG_SIZE, mp_crypto_fndsa_keypair, mp_crypto_fndsa_sign, mp_crypto_fndsa_verify, NULL, mp_crypto_fndsa_sign_to },
 #endif
 	{ NULL, NULL, 0, 0, 0, NULL, NULL, NULL, NULL, NULL },
 };

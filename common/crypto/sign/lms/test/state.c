@@ -51,8 +51,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
-#include "../../../../task/task.c"
-#include "../../../../task/sched/preempt.c"
+#include <system/task/task.c>
+#include <system/task/sched/preempt.c>
 #include "../../../ct/ct.c"
 #include "../../../hash/sha256/sha256.c"
 #include "../../../lock/lock.c"
@@ -70,6 +70,10 @@ typedef struct lms_watch_s {
 	int ceiling;
 	int skip_store;
 	int load_fail;
+	/* stands in for a second core: persist signs again before it stores */
+	mp_crypto_lms_priv_t *nest;
+	uint8_t *nest_sig;
+	unsigned int nest_ret;
 	uint32_t q_seen;
 	uint32_t nv;
 	uint8_t *sig;
@@ -108,6 +112,12 @@ static mp_ret_t _lms_testkey_persist(const mp_crypto_lms_priv_t *priv, void *use
 	}
 	if(w->fail)
 		return(FALSE);
+	if(w->nest) {
+		mp_crypto_lms_priv_t *sk = w->nest;
+
+		w->nest = NULL;
+		w->nest_ret = mp_crypto_lms_sign(sk, "second", 6, w->nest_sig);
+	}
 	if(!w->skip_store)
 		w->nv = priv->q;
 	return(TRUE);
@@ -160,7 +170,7 @@ int main(void) {
 	uint8_t sig[MP_CRYPTO_LMS_SIG];
 	uint8_t sig2[MP_CRYPTO_LMS_SIG];
 	uint8_t bad[MP_CRYPTO_LMS_SIG];
-	uint32_t q0, q1, burned;
+	uint32_t q0, q1, q2, burned;
 	unsigned int type_at;
 	mp_crypto_lock_t held;
 
@@ -266,6 +276,23 @@ int main(void) {
 	if(!_filled(sig, sizeof(sig), 0))
 		return(host_fail("state load wipe"));
 	host_invalid_n += 2;
+
+	/* Out of order: the second signer stores q2+2, then the first stores
+	 * q2+1 over it. The first one must write q2+2 back. */
+	_arm(&sk, &w, sig, 0);
+	w.sig = NULL;
+	w.nest = &sk;
+	w.nest_sig = sig2;
+	q2 = sk.q;
+	if(mp_crypto_lms_sign(&sk, "miniPhi", 7, sig) != MP_CRYPTO_LMS_SIG || w.nest_ret != MP_CRYPTO_LMS_SIG)
+		return(host_fail("state race sign"));
+	if(w.nv != q2 + 2 || sk.q != q2 + 2 || w.calls != 3 || w.load_calls != 3 || w.ceiling)
+		return(host_fail("state race persist"));
+	if(_be32(sig) != q2 || _be32(sig2) != q2 + 1)
+		return(host_fail("state race leaves"));
+	if(mp_crypto_lms_verify(pub, "miniPhi", 7, sig, MP_CRYPTO_LMS_SIG) != YES || mp_crypto_lms_verify(pub, "second", 6, sig2, MP_CRYPTO_LMS_SIG) != YES)
+		return(host_fail("state race verify"));
+	host_valid_n += 2;
 
 	_arm(&sk, &w, sig, 0);
 	if(mp_crypto_lms_sign(&sk, "miniPhi", 7, sig) != MP_CRYPTO_LMS_SIG)

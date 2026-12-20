@@ -275,7 +275,16 @@ int main(void) {
 
 		memset(rnd0, 0, sizeof(rnd0));
 		for(i = 0; i < S_COUNT; i++) {
-			if(_mldsa_keypair_fips(s_at(i, 0), 32, fips_priv, fips_pub) != TRUE)
+			unsigned int slot;
+			mp_crypto_lock_t key;
+			struct _mldsa_ws *ws;
+			mp_ret_t ok;
+
+			key = mp_crypto_pool_take(&_mldsa_pool, &slot);
+			ws = &_mldsa_ws[slot];
+			ok = _mldsa_keypair_fips(ws, s_at(i, 0), 32, fips_priv, fips_pub);
+			mp_crypto_pool_give(&_mldsa_pool, slot, key);
+			if(ok != TRUE)
 				return(host_fail("mldsa fips key"));
 			if(mp_crypto_mldsa_keypair(s_at(i, 0), 32, priv, pub) != TRUE)
 				return(host_fail("mldsa masked key"));

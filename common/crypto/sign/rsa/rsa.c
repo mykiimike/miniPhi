@@ -88,8 +88,9 @@ mp_crypto_bn_gcd of p-1 and q-1, a fixed step count for the prime width.
 d = e^{-1} mod lambda(n) divides by the public e. q^{-1} mod p is Fermat,
 fixed width. Random bytes come from mp_crypto_rng_bytes;
 if that module is absent or the draw fails, key generation and every private
-operation return failure. The buffers below are shared, so one RSA operation
-runs at a time.
+operation return failure. MP_CRYPTO_RSA_SLOTS workspaces sit below; a caller
+waits when every one is held on other cores. The bignum scratch is taken after
+the workspace.
 
 @{
 */
@@ -119,21 +120,56 @@ static const uint16_t _small[] = {
 	953, 967, 971, 977, 983, 991, 997, 1009, 1013, 1019, 1021
 };
 
-static uint32_t _p[_WP], _q[_WP], _dp[_WP], _dq[_WP], _qinv[_WP];
-static uint32_t _m1[_WP], _m2[_WP], _h[_WP], _t[_WP];
-static uint32_t _n[_WM], _d[_WM], _wide[_WM], _acc[_WM];
-static uint32_t _ext[_WM + 1];
-static uint32_t _prod[_WM * 2];
-static uint32_t _blind[_WM];
-static uint8_t _raw[MP_CRYPTO_RSA_MODULUS];
-static uint8_t _noise[MP_CRYPTO_RSA_MODULUS];
-
-static int _draw_ok = 1;
-
+/* One operation. The slot index is public; these bytes are that operation's secrets.
+ * Taken before the bignum scratch. MP_CRYPTO_RSA_SLOTS copies, so two cores do not share one. */
+struct _rsa_ws {
+	uint32_t p[_WP], q[_WP], dp[_WP], dq[_WP], qinv[_WP];
+	uint32_t m1[_WP], m2[_WP], h[_WP], t[_WP];
+	uint32_t n[_WM], d[_WM], wide[_WM], acc[_WM];
+	uint32_t ext[_WM + 1];
+	uint32_t prod[_WM * 2];
+	uint32_t blind[_WM];
+	uint8_t raw[MP_CRYPTO_RSA_MODULUS];
+	uint8_t noise[MP_CRYPTO_RSA_MODULUS];
+	int draw_ok;
+	/* Key generation's DRBG, for the prime-test fill callback. */
+	mp_crypto_hmac_drbg_t *drbg;
 #ifdef MP_CRYPTO_SCA
-static mp_crypto_mask_rng_t _sca_rng;
-static int _sca_live;
+	mp_crypto_mask_rng_t sca_rng;
+	int sca_live;
 #endif
+};
+
+static struct _rsa_ws _rsa_ws[MP_CRYPTO_RSA_SLOTS];
+MP_CRYPTO_POOL(_rsa_pool, MP_CRYPTO_RSA_SLOTS);
+
+#ifdef MP_CRYPTO_RSA_TEST
+static unsigned int _rsa_holders;
+static unsigned int _rsa_max_holders;
+#endif
+
+static mp_crypto_lock_t _rsa_take(unsigned int *slot) {
+	mp_crypto_lock_t key;
+
+	key = mp_crypto_pool_take(&_rsa_pool, slot);
+#ifdef MP_CRYPTO_RSA_TEST
+	{
+		unsigned int h = __atomic_add_fetch(&_rsa_holders, 1u, __ATOMIC_RELAXED);
+		unsigned int m = __atomic_load_n(&_rsa_max_holders, __ATOMIC_RELAXED);
+
+		while(h > m && !__atomic_compare_exchange_n(&_rsa_max_holders, &m, h, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+			;
+	}
+#endif
+	return(key);
+}
+
+static void _rsa_give(unsigned int slot, mp_crypto_lock_t key) {
+#ifdef MP_CRYPTO_RSA_TEST
+	__atomic_sub_fetch(&_rsa_holders, 1u, __ATOMIC_RELAXED);
+#endif
+	mp_crypto_pool_give(&_rsa_pool, slot, key);
+}
 
 #ifdef MP_CRYPTO_RSA_TEST
 static int _test_blind = -1;
@@ -154,56 +190,56 @@ void mp_crypto_rsa_test_random(int (*fn)(uint8_t *, unsigned int)) {
 #endif
 
 #ifdef MP_CRYPTO_SCA
-static int _sca_begin(void) {
-	if(mp_crypto_mask_start(&_sca_rng) != TRUE)
+static int _sca_begin(struct _rsa_ws *ws) {
+	if(mp_crypto_mask_start(&ws->sca_rng) != TRUE)
 		return(0);
-	_sca_live = 1;
+	ws->sca_live = 1;
 	return(1);
 }
 
-static void _sca_end(void) {
-	if(_sca_live)
-		mp_crypto_mask_stop(&_sca_rng);
-	_sca_live = 0;
+static void _sca_end(struct _rsa_ws *ws) {
+	if(ws->sca_live)
+		mp_crypto_mask_stop(&ws->sca_rng);
+	ws->sca_live = 0;
 }
 
 #endif
 
-static void _wipe(void) {
-	mp_crypto_wipe(_p, sizeof(_p));
-	mp_crypto_wipe(_q, sizeof(_q));
-	mp_crypto_wipe(_dp, sizeof(_dp));
-	mp_crypto_wipe(_dq, sizeof(_dq));
-	mp_crypto_wipe(_qinv, sizeof(_qinv));
-	mp_crypto_wipe(_m1, sizeof(_m1));
-	mp_crypto_wipe(_m2, sizeof(_m2));
-	mp_crypto_wipe(_h, sizeof(_h));
-	mp_crypto_wipe(_t, sizeof(_t));
-	mp_crypto_wipe(_n, sizeof(_n));
-	mp_crypto_wipe(_d, sizeof(_d));
-	mp_crypto_wipe(_wide, sizeof(_wide));
-	mp_crypto_wipe(_acc, sizeof(_acc));
-	mp_crypto_wipe(_ext, sizeof(_ext));
-	mp_crypto_wipe(_prod, sizeof(_prod));
-	mp_crypto_wipe(_blind, sizeof(_blind));
-	mp_crypto_wipe(_raw, sizeof(_raw));
-	mp_crypto_wipe(_noise, sizeof(_noise));
+static void _wipe(struct _rsa_ws *ws) {
+	mp_crypto_wipe(ws->p, sizeof(ws->p));
+	mp_crypto_wipe(ws->q, sizeof(ws->q));
+	mp_crypto_wipe(ws->dp, sizeof(ws->dp));
+	mp_crypto_wipe(ws->dq, sizeof(ws->dq));
+	mp_crypto_wipe(ws->qinv, sizeof(ws->qinv));
+	mp_crypto_wipe(ws->m1, sizeof(ws->m1));
+	mp_crypto_wipe(ws->m2, sizeof(ws->m2));
+	mp_crypto_wipe(ws->h, sizeof(ws->h));
+	mp_crypto_wipe(ws->t, sizeof(ws->t));
+	mp_crypto_wipe(ws->n, sizeof(ws->n));
+	mp_crypto_wipe(ws->d, sizeof(ws->d));
+	mp_crypto_wipe(ws->wide, sizeof(ws->wide));
+	mp_crypto_wipe(ws->acc, sizeof(ws->acc));
+	mp_crypto_wipe(ws->ext, sizeof(ws->ext));
+	mp_crypto_wipe(ws->prod, sizeof(ws->prod));
+	mp_crypto_wipe(ws->blind, sizeof(ws->blind));
+	mp_crypto_wipe(ws->raw, sizeof(ws->raw));
+	mp_crypto_wipe(ws->noise, sizeof(ws->noise));
 #ifdef MP_CRYPTO_SCA
-	_sca_end();
+	_sca_end(ws);
 #endif
 	mp_crypto_bn_clean();
 }
 
 /** EM = 00 01 FF..FF 00 DigestInfo H(msg), 256 bytes */
-static void _encode(const void *msg, unsigned int len) {
+static void _encode(struct _rsa_ws *ws, const void *msg, unsigned int len) {
 	unsigned int ps = MP_CRYPTO_RSA_MODULUS - 3 - sizeof(_di) - MP_CRYPTO_SHA256_SIZE;
 
-	mp_crypto_sha256(msg, len, _raw + MP_CRYPTO_RSA_MODULUS - MP_CRYPTO_SHA256_SIZE);
-	memset(_raw, 0xff, ps + 2);
-	_raw[0] = 0x00;
-	_raw[1] = 0x01;
-	_raw[2 + ps] = 0x00;
-	memcpy(_raw + 3 + ps, _di, sizeof(_di));
+	mp_crypto_sha256(msg, len, ws->raw + MP_CRYPTO_RSA_MODULUS - MP_CRYPTO_SHA256_SIZE);
+	memset(ws->raw, 0xff, ps + 2);
+	ws->raw[0] = 0x00;
+	ws->raw[1] = 0x01;
+	ws->raw[2 + ps] = 0x00;
+	memcpy(ws->raw + 3 + ps, _di, sizeof(_di));
 }
 
 static int _same(const uint8_t *a, const uint8_t *b, unsigned int n) {
@@ -274,7 +310,7 @@ static uint32_t _pow_mod_e(uint32_t base) {
 /* d = (1 + k*phi) / e, k = -phi^{-1} mod e. e is the public 65537.
  * The division is n*32 steps. A phi that shares a factor with e is rejected
  * after that work; the boolean is the candidate decision. d is unchanged then. */
-static int _d_from_phi(uint32_t *d, const uint32_t *phi, int n) {
+static int _d_from_phi(struct _rsa_ws *ws, uint32_t *d, const uint32_t *phi, int n) {
 	uint32_t r = mp_crypto_bn_mod_u32(phi, n, _E);
 	uint32_t t;
 	uint32_t k;
@@ -294,25 +330,25 @@ static int _d_from_phi(uint32_t *d, const uint32_t *phi, int n) {
 		uint32_t lo;
 		uint32_t cy = _word_add(&lo, (uint32_t)p, carry);
 
-		_ext[i] = lo;
+		ws->ext[i] = lo;
 		carry = (uint32_t)(p >> 32) + cy;
 	}
-	_ext[n] = carry;
+	ws->ext[n] = carry;
 	carry = 1;
 	for(i = 0; i <= n; i++) {
 		uint32_t lo;
-		uint32_t cy = _word_add(&lo, _ext[i], carry);
+		uint32_t cy = _word_add(&lo, ws->ext[i], carry);
 
-		_ext[i] = lo;
+		ws->ext[i] = lo;
 		carry = cy;
 	}
 	bad |= mp_ct_neq(carry, 0);
-	rem = mp_crypto_bn_div_u32(_ext, _ext, n + 1, _E);
+	rem = mp_crypto_bn_div_u32(ws->ext, ws->ext, n + 1, _E);
 	bad |= mp_ct_neq(rem, 0);
-	bad |= mp_ct_neq(_ext[n], 0);
+	bad |= mp_ct_neq(ws->ext[n], 0);
 	ok = mp_ct_is_zero(bad);
 	for(i = 0; i < n; i++)
-		d[i] = mp_ct_select(mp_ct_mask(ok), _ext[i], d[i]);
+		d[i] = mp_ct_select(mp_ct_mask(ok), ws->ext[i], d[i]);
 	if(!mp_ct_public(ok))
 		return(0);
 	return(1);
@@ -355,15 +391,16 @@ static int _bytes(uint8_t *dst, unsigned int len) {
 
 /* High word forced nonzero, so the mask is at least 2^32 and at most 64 bits.
  * The or is on the fresh mask, not on the key. 0 when the draw fails. */
-static int _mask64(uint32_t mask[2]) {
+static int _mask64(struct _rsa_ws *ws, uint32_t mask[2]) {
 #ifdef MP_CRYPTO_SCA
-	if(!_sca_live)
+	if(!ws->sca_live)
 		return(0);
-	mask[0] = mp_crypto_mask_word(&_sca_rng);
-	mask[1] = mp_crypto_mask_word(&_sca_rng);
+	mask[0] = mp_crypto_mask_word(&ws->sca_rng);
+	mask[1] = mp_crypto_mask_word(&ws->sca_rng);
 #else
 	uint8_t b[8];
 
+	(void)ws;
 	if(!_bytes(b, sizeof(b)))
 		return(0);
 	mask[0] = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
@@ -378,19 +415,19 @@ static int _mask64(uint32_t mask[2]) {
  * mask was drawn. Both halves run once the masks exist. The exponents are
  * dp and dq from the key, not d. A missing mask fails closed, same as a
  * missing base blind. */
-static int _private_exp(void) {
+static int _private_exp(struct _rsa_ws *ws) {
 	uint32_t m1s[2];
 	uint32_t m2s[2];
 	int ok = 1;
 
-	if(!_mask64(m1s) || !_mask64(m2s)) {
+	if(!_mask64(ws, m1s) || !_mask64(ws, m2s)) {
 		mp_crypto_wipe(m1s, sizeof(m1s));
 		mp_crypto_wipe(m2s, sizeof(m2s));
 		return(-1);
 	}
-	if(mp_crypto_bn_modexp_blind(_m1, _m1, _dp, _p, _WP, m1s[0], m1s[1]) != TRUE)
+	if(mp_crypto_bn_modexp_blind(ws->m1, ws->m1, ws->dp, ws->p, _WP, m1s[0], m1s[1]) != TRUE)
 		ok = 0;
-	if(mp_crypto_bn_modexp_blind(_m2, _m2, _dq, _q, _WP, m2s[0], m2s[1]) != TRUE)
+	if(mp_crypto_bn_modexp_blind(ws->m2, ws->m2, ws->dq, ws->q, _WP, m2s[0], m2s[1]) != TRUE)
 		ok = 0;
 	mp_crypto_wipe(m1s, sizeof(m1s));
 	mp_crypto_wipe(m2s, sizeof(m2s));
@@ -399,66 +436,67 @@ static int _private_exp(void) {
 
 /* Under MP_CRYPTO_SCA the one generator started for this signature supplies r.
  * Otherwise r comes from mp_crypto_rng_bytes, or from the test hook. */
-static int _blind_bytes(uint8_t *dst, unsigned int len) {
+static int _blind_bytes(struct _rsa_ws *ws, uint8_t *dst, unsigned int len) {
 #ifdef MP_CRYPTO_SCA
-	if(!_sca_live)
+	if(!ws->sca_live)
 		return(0);
-	mp_crypto_mask_fill(&_sca_rng, dst, len);
+	mp_crypto_mask_fill(&ws->sca_rng, dst, len);
 	return(1);
 #else
+	(void)ws;
 	return(_bytes(dst, len));
 #endif
 }
 
-/* m <- m * r^e mod n, r saved in _blind. r is drawn once; a factor of n refuses. */
-static int _apply_blind(uint32_t *m) {
+/* m <- m * r^e mod n, r saved in ws->blind. r is drawn once; a factor of n refuses. */
+static int _apply_blind(struct _rsa_ws *ws, uint32_t *m) {
 	uint32_t e = _E;
 	uint32_t zero;
 
-	if(!_blind_bytes(_noise, MP_CRYPTO_RSA_MODULUS))
+	if(!_blind_bytes(ws, ws->noise, MP_CRYPTO_RSA_MODULUS))
 		return(0);
-	mp_crypto_bn_from_be(_blind, _WM, _noise, MP_CRYPTO_RSA_MODULUS);
-	mp_crypto_bn_mod(_blind, _blind, _WM, _n, _WM);
-	mp_crypto_bn_mod(_m1, _blind, _WM, _p, _WP);
-	mp_crypto_bn_mod(_m2, _blind, _WM, _q, _WP);
-	zero = (uint32_t)mp_crypto_bn_is_zero_ct(_blind, _WM);
-	zero |= (uint32_t)mp_crypto_bn_is_zero_ct(_m1, _WP);
-	zero |= (uint32_t)mp_crypto_bn_is_zero_ct(_m2, _WP);
+	mp_crypto_bn_from_be(ws->blind, _WM, ws->noise, MP_CRYPTO_RSA_MODULUS);
+	mp_crypto_bn_mod(ws->blind, ws->blind, _WM, ws->n, _WM);
+	mp_crypto_bn_mod(ws->m1, ws->blind, _WM, ws->p, _WP);
+	mp_crypto_bn_mod(ws->m2, ws->blind, _WM, ws->q, _WP);
+	zero = (uint32_t)mp_crypto_bn_is_zero_ct(ws->blind, _WM);
+	zero |= (uint32_t)mp_crypto_bn_is_zero_ct(ws->m1, _WP);
+	zero |= (uint32_t)mp_crypto_bn_is_zero_ct(ws->m2, _WP);
 	/* r = 1 when it is 0 or shares a factor with n. The draw is secret, so this is a mask. */
 	{
 		int i;
 		uint32_t m = mp_ct_mask(mp_ct_neq(zero, 0));
 
-		_blind[0] = (_blind[0] & ~m) | (1u & m);
+		ws->blind[0] = (ws->blind[0] & ~m) | (1u & m);
 		for(i = 1; i < _WM; i++)
-			_blind[i] &= ~m;
+			ws->blind[i] &= ~m;
 	}
-	if(mp_crypto_bn_modexp(_d, _blind, &e, 1, _n, _WM) != TRUE)
+	if(mp_crypto_bn_modexp(ws->d, ws->blind, &e, 1, ws->n, _WM) != TRUE)
 		return(0);
-	mp_crypto_bn_mul(_prod, m, _d, _WM);
-	mp_crypto_bn_mod(m, _prod, _WM * 2, _n, _WM);
+	mp_crypto_bn_mul(ws->prod, m, ws->d, _WM);
+	mp_crypto_bn_mod(m, ws->prod, _WM * 2, ws->n, _WM);
 	return(1);
 }
 
-static int _unblind(uint32_t *s) {
-	if(mp_crypto_bn_modinv(_d, _blind, _n, _WM) != TRUE)
+static int _unblind(struct _rsa_ws *ws, uint32_t *s) {
+	if(mp_crypto_bn_modinv(ws->d, ws->blind, ws->n, _WM) != TRUE)
 		return(0);
-	mp_crypto_bn_mul(_prod, s, _d, _WM);
-	mp_crypto_bn_mod(s, _prod, _WM * 2, _n, _WM);
+	mp_crypto_bn_mul(ws->prod, s, ws->d, _WM);
+	mp_crypto_bn_mod(s, ws->prod, _WM * 2, ws->n, _WM);
 	return(1);
 }
 
-/* 1 when s^e mod n is the encoded message still sitting in _raw. */
-static int _sig_ok(const uint32_t *s) {
+/* 1 when s^e mod n is the encoded message still sitting in ws->raw. */
+static int _sig_ok(struct _rsa_ws *ws, const uint32_t *s) {
 	uint32_t e = _E;
 
-	if(mp_crypto_bn_modexp(_d, s, &e, 1, _n, _WM) != TRUE)
+	if(mp_crypto_bn_modexp(ws->d, s, &e, 1, ws->n, _WM) != TRUE)
 		return(0);
-	mp_crypto_bn_from_be(_acc, _WM, _raw, MP_CRYPTO_RSA_MODULUS);
-	return(mp_ct_memneq(_d, _acc, _WM * sizeof(uint32_t)) == 0);
+	mp_crypto_bn_from_be(ws->acc, _WM, ws->raw, MP_CRYPTO_RSA_MODULUS);
+	return(mp_ct_memneq(ws->d, ws->acc, _WM * sizeof(uint32_t)) == 0);
 }
 
-static unsigned int _rsa_sign_locked(const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
+static unsigned int _rsa_sign_locked(struct _rsa_ws *ws, const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
 	const uint8_t *key = priv;
 	uint32_t carry;
 	int i;
@@ -469,29 +507,29 @@ static unsigned int _rsa_sign_locked(const void *priv, const void *msg, unsigned
 		return(0);
 	}
 #ifdef MP_CRYPTO_SCA
-	if(!_sca_begin())
+	if(!_sca_begin(ws))
 		goto fail;
 #endif
-	_encode(msg, len);
-	mp_crypto_bn_from_be(_acc, _WM, _raw, MP_CRYPTO_RSA_MODULUS);
-	mp_crypto_bn_from_be(_n, _WM, key, MP_CRYPTO_RSA_MODULUS);
-	_load_prime(_p, key + MP_CRYPTO_RSA_OFF_P);
-	_load_prime(_q, key + MP_CRYPTO_RSA_OFF_Q);
-	_load_prime(_dp, key + MP_CRYPTO_RSA_OFF_DP);
-	_load_prime(_dq, key + MP_CRYPTO_RSA_OFF_DQ);
-	_load_prime(_qinv, key + MP_CRYPTO_RSA_OFF_QINV);
-	if(_blind_on() && !_apply_blind(_acc))
+	_encode(ws, msg, len);
+	mp_crypto_bn_from_be(ws->acc, _WM, ws->raw, MP_CRYPTO_RSA_MODULUS);
+	mp_crypto_bn_from_be(ws->n, _WM, key, MP_CRYPTO_RSA_MODULUS);
+	_load_prime(ws->p, key + MP_CRYPTO_RSA_OFF_P);
+	_load_prime(ws->q, key + MP_CRYPTO_RSA_OFF_Q);
+	_load_prime(ws->dp, key + MP_CRYPTO_RSA_OFF_DP);
+	_load_prime(ws->dq, key + MP_CRYPTO_RSA_OFF_DQ);
+	_load_prime(ws->qinv, key + MP_CRYPTO_RSA_OFF_QINV);
+	if(_blind_on() && !_apply_blind(ws, ws->acc))
 		goto fail;
 
-	mp_crypto_bn_mod(_m1, _acc, _WM, _p, _WP);
-	mp_crypto_bn_mod(_m2, _acc, _WM, _q, _WP);
-	if(_private_exp() != 1)
+	mp_crypto_bn_mod(ws->m1, ws->acc, _WM, ws->p, _WP);
+	mp_crypto_bn_mod(ws->m2, ws->acc, _WM, ws->q, _WP);
+	if(_private_exp(ws) != 1)
 		goto fail;
 #ifdef MP_CRYPTO_RSA_TEST
 	if(_test_fault == 1)
-		_m1[0] ^= 1u;
+		ws->m1[0] ^= 1u;
 	else if(_test_fault == 2)
-		_m2[0] ^= 1u;
+		ws->m2[0] ^= 1u;
 #endif
 
 	/* Garner: h = qinv * (m1 - m2) mod p, then s = m2 + h*q.
@@ -500,91 +538,97 @@ static unsigned int _rsa_sign_locked(const void *priv, const void *msg, unsigned
 	 * a fixed function of the key and of the message alone. Exponent blinding
 	 * does not change these residues (dp' ≡ dp mod p-1). The s^e == EM check
 	 * below still runs on the unblinded signature. */
-	mp_crypto_bn_mod(_t, _m2, _WP, _p, _WP);
-	mp_crypto_bn_sub_mod(_h, _m1, _t, _p, _WP);
-	mp_crypto_bn_mul(_wide, _h, _qinv, _WP);
-	mp_crypto_bn_mod(_h, _wide, _WM, _p, _WP);
-	mp_crypto_bn_mul(_wide, _h, _q, _WP);
-	carry = mp_crypto_bn_add(_wide, _wide, _m2, _WP);
+	mp_crypto_bn_mod(ws->t, ws->m2, _WP, ws->p, _WP);
+	mp_crypto_bn_sub_mod(ws->h, ws->m1, ws->t, ws->p, _WP);
+	mp_crypto_bn_mul(ws->wide, ws->h, ws->qinv, _WP);
+	mp_crypto_bn_mod(ws->h, ws->wide, _WM, ws->p, _WP);
+	mp_crypto_bn_mul(ws->wide, ws->h, ws->q, _WP);
+	carry = mp_crypto_bn_add(ws->wide, ws->wide, ws->m2, _WP);
 	/* fixed range: the carry runs over every high word so the work does not
 	 * depend on whether a carry was produced. s = m2 + h*q is below n for a
 	 * valid key, so carry settles to 0; the sanity check below still catches a bad key. */
 	for(i = _WP; i < _WM; i++)
-		carry = _word_add(&_wide[i], _wide[i], carry);
+		carry = _word_add(&ws->wide[i], ws->wide[i], carry);
 	/* s < n, and s^e == EM, are the refusal. Both are visible to the caller. */
-	if(mp_ct_public(carry | mp_crypto_bn_ge_ct(_wide, _n, _WM)))
+	if(mp_ct_public(carry | mp_crypto_bn_ge_ct(ws->wide, ws->n, _WM)))
 		goto fail;
-	if(_blind_on() && !_unblind(_wide))
+	if(_blind_on() && !_unblind(ws, ws->wide))
 		goto fail;
-	if(!mp_ct_public((uint32_t)_sig_ok(_wide)))
+	if(!mp_ct_public((uint32_t)_sig_ok(ws, ws->wide)))
 		goto fail;
-	mp_crypto_bn_to_be(sig, MP_CRYPTO_RSA_SIG, _wide, _WM);
+	mp_crypto_bn_to_be(sig, MP_CRYPTO_RSA_SIG, ws->wide, _WM);
 	mp_ct_public_mem(sig, MP_CRYPTO_RSA_SIG);
-	_wipe();
+	_wipe(ws);
 	return(MP_CRYPTO_RSA_SIG);
 fail:
 	mp_crypto_wipe(sig, MP_CRYPTO_RSA_SIG);
-	_wipe();
+	_wipe(ws);
 	return(0);
 }
 
 
 unsigned int mp_crypto_rsa_sign(const void *priv, const void *msg, unsigned int len, uint8_t *sig) {
-	mp_crypto_lock_t key;
+	mp_crypto_lock_t key, bn;
+	unsigned int slot;
 	unsigned int ret;
 
-	key = mp_crypto_lock();
-	ret = _rsa_sign_locked(priv, msg, len, sig);
-	mp_crypto_unlock(key);
+	key = _rsa_take(&slot);
+	bn = mp_crypto_bn_enter();
+	ret = _rsa_sign_locked(&_rsa_ws[slot], priv, msg, len, sig);
+	mp_crypto_bn_leave(bn);
+	_rsa_give(slot, key);
 	return(ret);
 }
 
-static mp_bool_t _rsa_verify_locked(const void *pub, const void *msg, unsigned int len, const void *sig, unsigned int siglen) {
+static mp_bool_t _rsa_verify_locked(struct _rsa_ws *ws, const void *pub, const void *msg, unsigned int len, const void *sig, unsigned int siglen) {
 	const uint8_t *key = pub;
 	uint32_t e;
 	mp_bool_t ok = NO;
 
 	if(!pub || !sig || siglen != MP_CRYPTO_RSA_SIG || (!msg && len))
 		return(NO);
-	_encode(msg, len);
-	mp_crypto_bn_from_be(_n, _WM, key, MP_CRYPTO_RSA_MODULUS);
+	_encode(ws, msg, len);
+	mp_crypto_bn_from_be(ws->n, _WM, key, MP_CRYPTO_RSA_MODULUS);
 	mp_crypto_bn_from_be(&e, 1, key + MP_CRYPTO_RSA_MODULUS, MP_CRYPTO_RSA_E);
-	mp_crypto_bn_from_be(_acc, _WM, sig, MP_CRYPTO_RSA_SIG);
-	if(mp_crypto_bn_is_zero(_acc, _WM) || mp_crypto_bn_cmp(_acc, _n, _WM) >= 0)
+	mp_crypto_bn_from_be(ws->acc, _WM, sig, MP_CRYPTO_RSA_SIG);
+	if(mp_crypto_bn_is_zero(ws->acc, _WM) || mp_crypto_bn_cmp(ws->acc, ws->n, _WM) >= 0)
 		goto out;
-	if(mp_crypto_bn_modexp(_wide, _acc, &e, 1, _n, _WM) != TRUE)
+	if(mp_crypto_bn_modexp(ws->wide, ws->acc, &e, 1, ws->n, _WM) != TRUE)
 		goto out;
 	{
 		uint8_t got[MP_CRYPTO_RSA_MODULUS];
 
-		/* _raw still holds the expected EM from _encode */
-		mp_crypto_bn_to_be(got, MP_CRYPTO_RSA_MODULUS, _wide, _WM);
-		ok = _same(got, _raw, MP_CRYPTO_RSA_MODULUS) ? YES : NO;
+		/* ws->raw still holds the expected EM from _encode */
+		mp_crypto_bn_to_be(got, MP_CRYPTO_RSA_MODULUS, ws->wide, _WM);
+		ok = _same(got, ws->raw, MP_CRYPTO_RSA_MODULUS) ? YES : NO;
 		mp_crypto_wipe(got, sizeof(got));
 	}
 out:
-	_wipe();
+	_wipe(ws);
 	return(ok);
 }
 
 
 
 mp_bool_t mp_crypto_rsa_verify(const void *pub, const void *msg, unsigned int len, const void *sig, unsigned int siglen) {
-	mp_crypto_lock_t key;
+	mp_crypto_lock_t key, bn;
+	unsigned int slot;
 	mp_bool_t ret;
 
-	key = mp_crypto_lock();
-	ret = _rsa_verify_locked(pub, msg, len, sig, siglen);
-	mp_crypto_unlock(key);
+	key = _rsa_take(&slot);
+	bn = mp_crypto_bn_enter();
+	ret = _rsa_verify_locked(&_rsa_ws[slot], pub, msg, len, sig, siglen);
+	mp_crypto_bn_leave(bn);
+	_rsa_give(slot, key);
 	return(ret);
 }
 
 
 /* DRBG output mixed with mp_crypto_rng_bytes (or the test hook). */
 /* The DRBG bytes land in dst. The RNG pad must be a different buffer: the
- * prime draw asks for _noise, and xoring a buffer with itself is zero. */
-static int _key_bytes(mp_crypto_hmac_drbg_t *drbg, uint8_t *dst, unsigned int len) {
-	uint8_t *pad = (dst == _noise) ? _raw : _noise;
+ * prime draw asks for ws->noise, and xoring a buffer with itself is zero. */
+static int _key_bytes(struct _rsa_ws *ws, mp_crypto_hmac_drbg_t *drbg, uint8_t *dst, unsigned int len) {
+	uint8_t *pad = (dst == ws->noise) ? ws->raw : ws->noise;
 	unsigned int i;
 
 	if(len > MP_CRYPTO_RSA_MODULUS)
@@ -599,8 +643,10 @@ static int _key_bytes(mp_crypto_hmac_drbg_t *drbg, uint8_t *dst, unsigned int le
 }
 
 static void _fill(void *user, uint8_t *dst, unsigned int len) {
-	if(!_key_bytes(user, dst, len)) {
-		_draw_ok = 0;
+	struct _rsa_ws *ws = user;
+
+	if(!_key_bytes(ws, ws->drbg, dst, len)) {
+		ws->draw_ok = 0;
 		mp_crypto_wipe(dst, len);
 	}
 }
@@ -650,26 +696,26 @@ static int _mr_rounds(void) {
 	return(4);
 }
 
-/* |p-q| > 2^(plen-100). plen = _WP*32. Every word is read. Uses _t and _h. */
-static int _apart(const uint32_t *p, const uint32_t *q) {
+/* |p-q| > 2^(plen-100). plen = _WP*32. Every word is read. Uses ws->t and ws->h. */
+static int _apart(struct _rsa_ws *ws, const uint32_t *p, const uint32_t *q) {
 	int k, word, i;
 	uint32_t bit, br, above, below, gt;
 
-	br = mp_crypto_bn_sub(_t, p, q, _WP);
-	mp_crypto_bn_sub(_h, q, p, _WP);
-	mp_crypto_bn_cmov(_t, _h, _WP, br);
+	br = mp_crypto_bn_sub(ws->t, p, q, _WP);
+	mp_crypto_bn_sub(ws->h, q, p, _WP);
+	mp_crypto_bn_cmov(ws->t, ws->h, _WP, br);
 	k = _WP * 32 - 100;
 	word = k >> 5;
 	bit = 1u << (k & 31);
 	above = 0;
 	for(i = _WP - 1; i > word; i--)
-		above |= _t[i];
+		above |= ws->t[i];
 	below = 0;
 	for(i = 0; i < word; i++)
-		below |= _t[i];
+		below |= ws->t[i];
 	gt = mp_ct_neq(above, 0);
-	gt |= mp_ct_lt(bit, _t[word]);
-	gt |= mp_ct_eq(_t[word], bit) & mp_ct_neq(below, 0);
+	gt |= mp_ct_lt(bit, ws->t[word]);
+	gt |= mp_ct_eq(ws->t[word], bit) & mp_ct_neq(below, 0);
 	return((int)gt);
 }
 
@@ -677,26 +723,35 @@ static int _top_two(const uint32_t *a) {
 	return((int)(mp_ct_eq(a[_WP - 1] & 0xC0000000u, 0xC0000000u) & (a[0] & 1u)));
 }
 
-static int _pair_ok(const uint32_t *p, const uint32_t *q) {
+static int _pair_ok(struct _rsa_ws *ws, const uint32_t *p, const uint32_t *q) {
 	if(!_top_two(p) || !_top_two(q))
 		return(0);
 	if(!_gcd_e(p) || !_gcd_e(q))
 		return(0);
-	return(_apart(p, q));
+	return(_apart(ws, p, q));
 }
 
 #ifdef MP_CRYPTO_RSA_TEST
 int mp_crypto_rsa_test_pair(const uint32_t *p, const uint32_t *q) {
-	return(_pair_ok(p, q));
+	mp_crypto_lock_t key, bn;
+	unsigned int slot;
+	int ret;
+
+	key = _rsa_take(&slot);
+	bn = mp_crypto_bn_enter();
+	ret = _pair_ok(&_rsa_ws[slot], p, q);
+	mp_crypto_bn_leave(bn);
+	_rsa_give(slot, key);
+	return(ret);
 }
 #endif
 
-/* q = floor(num/den), n words. Remainder is dropped. _prod holds the
- * running remainder and the divisor, _ext the subtract. Key generation only.
+/* q = floor(num/den), n words. Remainder is dropped. ws->prod holds the
+ * running remainder and the divisor, ws->ext the subtract. Key generation only.
  * A zero divisor still walks every bit; that rejection is the return value. */
-static int _div_n(uint32_t *q, const uint32_t *num, const uint32_t *den, int n) {
-	uint32_t *rem = _prod;
-	uint32_t *dx = _prod + (n + 1);
+static int _div_n(struct _rsa_ws *ws, uint32_t *q, const uint32_t *num, const uint32_t *den, int n) {
+	uint32_t *rem = ws->prod;
+	uint32_t *dx = ws->prod + (n + 1);
 	int bits = n * 32;
 	int i;
 	uint32_t bad;
@@ -715,8 +770,8 @@ static int _div_n(uint32_t *q, const uint32_t *num, const uint32_t *den, int n) 
 		mp_crypto_bn_shl1(rem, rem, n + 1);
 		rem[0] |= bit;
 		ge = mp_crypto_bn_ge_ct(rem, dx, n + 1);
-		mp_crypto_bn_sub(_ext, rem, dx, n + 1);
-		mp_crypto_bn_cmov(rem, _ext, n + 1, ge);
+		mp_crypto_bn_sub(ws->ext, rem, dx, n + 1);
+		mp_crypto_bn_cmov(rem, ws->ext, n + 1, ge);
 		q[i >> 5] |= ge << (i & 31);
 	}
 	if(mp_ct_public(bad))
@@ -742,57 +797,57 @@ static int _d_big(const uint32_t *d) {
 	return((int)(any_hi & (mp_ct_neq(above, 0) | gt | (mp_ct_eq(w, 1u) & mp_ct_neq(below, 0)))));
 }
 
-static int _prime(uint32_t *out, mp_crypto_hmac_drbg_t *drbg) {
+static int _prime(struct _rsa_ws *ws, uint32_t *out) {
 	uint32_t step;
 	int draw;
 	int rounds = _mr_rounds();
 
-	mp_crypto_bn_zero(_t, _WP);
-	_t[0] = 4;
+	mp_crypto_bn_zero(ws->t, _WP);
+	ws->t[0] = 4;
 	for(draw = 0; draw < 16; draw++) {
-		if(!_key_bytes(drbg, _noise, MP_CRYPTO_RSA_PRIME))
+		if(!_key_bytes(ws, ws->drbg, ws->noise, MP_CRYPTO_RSA_PRIME))
 			return(0);
-		mp_crypto_bn_from_be(out, _WP, _noise, MP_CRYPTO_RSA_PRIME);
+		mp_crypto_bn_from_be(out, _WP, ws->noise, MP_CRYPTO_RSA_PRIME);
 		/* Top two bits so n = p*q has exactly nlen bits (A.1.3 step 4.4).
 		 * Low two bits forced so p = 3 (mod 4) and v2(p-1) = 1. The step of
 		 * 4 stays in that class. Existing keys are not passed through here. */
 		out[_WP - 1] |= 0xC0000000u;
 		out[0] |= 3u;
 		for(step = 0; step < 4096; step++) {
-			_draw_ok = 1;
-			if(_trial(out) && mp_crypto_bn_prime(out, _WP, rounds, _fill, drbg) == YES) {
-				if(!_draw_ok)
+			ws->draw_ok = 1;
+			if(_trial(out) && mp_crypto_bn_prime(out, _WP, rounds, _fill, ws) == YES) {
+				if(!ws->draw_ok)
 					return(0);
 				return(1);
 			}
-			if(!_draw_ok)
+			if(!ws->draw_ok)
 				return(0);
-			if(mp_crypto_bn_add(out, out, _t, _WP))
+			if(mp_crypto_bn_add(out, out, ws->t, _WP))
 				break;
 		}
 	}
 	return(0);
 }
 
-/* d = e^{-1} mod lcm(p-1, q-1). p-1 and q-1 stay in _m1 and _m2. */
-static int _private_d(void) {
-	mp_crypto_bn_zero(_h, _WP);
-	_h[0] = 1;
-	mp_crypto_bn_sub(_m1, _p, _h, _WP);
-	mp_crypto_bn_sub(_m2, _q, _h, _WP);
-	mp_crypto_bn_copy(_acc, _m1, _WP);
-	mp_crypto_bn_copy(_d, _m2, _WP);
-	mp_crypto_bn_gcd(_t, _acc, _d, _WP);
-	if(!_div_n(_acc, _m1, _t, _WP))
+/* d = e^{-1} mod lcm(p-1, q-1). p-1 and q-1 stay in ws->m1 and ws->m2. */
+static int _private_d(struct _rsa_ws *ws) {
+	mp_crypto_bn_zero(ws->h, _WP);
+	ws->h[0] = 1;
+	mp_crypto_bn_sub(ws->m1, ws->p, ws->h, _WP);
+	mp_crypto_bn_sub(ws->m2, ws->q, ws->h, _WP);
+	mp_crypto_bn_copy(ws->acc, ws->m1, _WP);
+	mp_crypto_bn_copy(ws->d, ws->m2, _WP);
+	mp_crypto_bn_gcd(ws->t, ws->acc, ws->d, _WP);
+	if(!_div_n(ws, ws->acc, ws->m1, ws->t, _WP))
 		return(0);
-	mp_crypto_bn_mul(_wide, _acc, _m2, _WP);
-	if(!_d_from_phi(_d, _wide, _WM))
+	mp_crypto_bn_mul(ws->wide, ws->acc, ws->m2, _WP);
+	if(!_d_from_phi(ws, ws->d, ws->wide, _WM))
 		return(0);
 	/* d > 2^(nlen/2) accepts the pair. A short d is another candidate. */
-	return(mp_ct_public((uint32_t)_d_big(_d)) ? 1 : 0);
+	return(mp_ct_public((uint32_t)_d_big(ws->d)) ? 1 : 0);
 }
 
-static mp_ret_t _rsa_keypair_locked(const void *seed, unsigned int seedlen, void *priv, void *pub) {
+static mp_ret_t _rsa_keypair_locked(struct _rsa_ws *ws, const void *seed, unsigned int seedlen, void *priv, void *pub) {
 	mp_crypto_hmac_drbg_t drbg;
 	uint8_t *key = priv;
 
@@ -800,19 +855,20 @@ static mp_ret_t _rsa_keypair_locked(const void *seed, unsigned int seedlen, void
 		return(FALSE);
 	if(mp_crypto_hmac_drbg_init(&drbg, "SHA256", seed, seedlen, "RSA", 3, NULL, 0) != TRUE)
 		return(FALSE);
+	ws->drbg = &drbg;
 	{
 		int attempt, qt, built;
 
 		built = 0;
 		for(attempt = 0; attempt < 4 && !built; attempt++) {
-			if(!_prime(_p, &drbg))
+			if(!_prime(ws, ws->p))
 				goto fail;
 			for(qt = 0; qt < 8; qt++) {
-				if(!_prime(_q, &drbg))
+				if(!_prime(ws, ws->q))
 					goto fail;
-				if(_words_eq(_p, _q, _WP) || !_pair_ok(_p, _q))
+				if(_words_eq(ws->p, ws->q, _WP) || !_pair_ok(ws, ws->p, ws->q))
 					continue;
-				if(!_private_d())
+				if(!_private_d(ws))
 					continue;
 				built = 1;
 				break;
@@ -821,59 +877,60 @@ static mp_ret_t _rsa_keypair_locked(const void *seed, unsigned int seedlen, void
 		if(!built)
 			goto fail;
 	}
-	mp_crypto_bn_mod(_dp, _d, _WM, _m1, _WP);
-	mp_crypto_bn_mod(_dq, _d, _WM, _m2, _WP);
+	mp_crypto_bn_mod(ws->dp, ws->d, _WM, ws->m1, _WP);
+	mp_crypto_bn_mod(ws->dq, ws->d, _WM, ws->m2, _WP);
 	/* q^(p-2) ≡ q^{-1} (mod p) */
-	mp_crypto_bn_zero(_h, _WP);
-	_h[0] = 2;
-	if(mp_crypto_bn_sub(_t, _p, _h, _WP))
+	mp_crypto_bn_zero(ws->h, _WP);
+	ws->h[0] = 2;
+	if(mp_crypto_bn_sub(ws->t, ws->p, ws->h, _WP))
 		goto fail;
-	if(mp_crypto_bn_modexp(_qinv, _q, _t, _WP, _p, _WP) != TRUE)
+	if(mp_crypto_bn_modexp(ws->qinv, ws->q, ws->t, _WP, ws->p, _WP) != TRUE)
 		goto fail;
-	mp_crypto_bn_mul(_n, _p, _q, _WP);
+	mp_crypto_bn_mul(ws->n, ws->p, ws->q, _WP);
 
-	mp_crypto_bn_to_be(key, MP_CRYPTO_RSA_MODULUS, _n, _WM);
+	mp_crypto_bn_to_be(key, MP_CRYPTO_RSA_MODULUS, ws->n, _WM);
 	key[MP_CRYPTO_RSA_OFF_E] = 0x00;
 	key[MP_CRYPTO_RSA_OFF_E + 1] = 0x01;
 	key[MP_CRYPTO_RSA_OFF_E + 2] = 0x00;
 	key[MP_CRYPTO_RSA_OFF_E + 3] = 0x01;
-	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_D, MP_CRYPTO_RSA_MODULUS, _d, _WM);
-	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_P, MP_CRYPTO_RSA_PRIME, _p, _WP);
-	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_Q, MP_CRYPTO_RSA_PRIME, _q, _WP);
-	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_DP, MP_CRYPTO_RSA_PRIME, _dp, _WP);
-	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_DQ, MP_CRYPTO_RSA_PRIME, _dq, _WP);
-	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_QINV, MP_CRYPTO_RSA_PRIME, _qinv, _WP);
+	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_D, MP_CRYPTO_RSA_MODULUS, ws->d, _WM);
+	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_P, MP_CRYPTO_RSA_PRIME, ws->p, _WP);
+	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_Q, MP_CRYPTO_RSA_PRIME, ws->q, _WP);
+	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_DP, MP_CRYPTO_RSA_PRIME, ws->dp, _WP);
+	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_DQ, MP_CRYPTO_RSA_PRIME, ws->dq, _WP);
+	mp_crypto_bn_to_be(key + MP_CRYPTO_RSA_OFF_QINV, MP_CRYPTO_RSA_PRIME, ws->qinv, _WP);
 	memcpy(pub, key, MP_CRYPTO_RSA_PUB);
 	mp_crypto_hmac_drbg_free(&drbg);
-	_wipe();
+	_wipe(ws);
 	return(TRUE);
 fail:
 	mp_crypto_hmac_drbg_free(&drbg);
-	_wipe();
+	_wipe(ws);
 	return(FALSE);
 }
 
 
 mp_ret_t mp_crypto_rsa_keypair(const void *seed, unsigned int seedlen, void *priv, void *pub) {
-	mp_crypto_lock_t key;
+	mp_crypto_lock_t key, bn;
+	unsigned int slot;
 	mp_ret_t ret;
 
-	key = mp_crypto_lock();
-	ret = _rsa_keypair_locked(seed, seedlen, priv, pub);
-	mp_crypto_unlock(key);
+	key = _rsa_take(&slot);
+	bn = mp_crypto_bn_enter();
+	ret = _rsa_keypair_locked(&_rsa_ws[slot], seed, seedlen, priv, pub);
+	mp_crypto_bn_leave(bn);
+	_rsa_give(slot, key);
 	return(ret);
 }
 
-static unsigned int _rsa_sign_fuse_locked(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *msg, unsigned int len, uint8_t *sig) {
+static unsigned int _rsa_sign_fuse_locked(struct _rsa_ws *ws, const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *msg, unsigned int len, uint8_t *sig) {
 	static mp_bool_t said;
 
 	if(!sig || (!msg && len) || !wrapped || wrappedlen != MP_CRYPTO_RSA_FUSE_WRAPPED)
 		return(0);
 	if(MP_CRYPTO_RSA_MODULUS != 384) {
-		if(said == NO) {
+		if(__atomic_exchange_n(&said, YES, __ATOMIC_RELAXED) == NO)
 			mp_printk("RSA: a fuse signature is 3072 bits");
-			said = YES;
-		}
 		return(0);
 	}
 #ifdef MP_ARCH_FUSE
@@ -882,21 +939,18 @@ static unsigned int _rsa_sign_fuse_locked(const mp_crypto_fuse_t *fuse, const vo
 
 		if(mp_crypto_fuse_check(fuse, MP_CRYPTO_FUSE_DS) != YES)
 			return(0);
-		_encode(msg, len);
-		n = mp_arch_rsa_sign_fuse(fuse->slot, wrapped, _raw, sig);
-		if(!n && said == NO) {
+		_encode(ws, msg, len);
+		n = mp_arch_rsa_sign_fuse(fuse->slot, wrapped, ws->raw, sig);
+		if(!n && __atomic_exchange_n(&said, YES, __ATOMIC_RELAXED) == NO)
 			mp_printk("RSA: the accelerator refused the fuse");
-			said = YES;
-		}
-		_wipe();
+		_wipe(ws);
 		return(n);
 	}
 #else
 	(void)fuse;
-	if(said == NO) {
+	(void)ws;
+	if(__atomic_exchange_n(&said, YES, __ATOMIC_RELAXED) == NO)
 		mp_printk("RSA: this build has no fuse");
-		said = YES;
-	}
 	return(0);
 #endif
 }
@@ -918,12 +972,15 @@ static unsigned int _rsa_sign_fuse_locked(const mp_crypto_fuse_t *fuse, const vo
  * @return MP_CRYPTO_RSA_SIG, or 0 when the slot or the block refuses
  */
 unsigned int mp_crypto_rsa_sign_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *msg, unsigned int len, uint8_t *sig) {
-	mp_crypto_lock_t key;
+	mp_crypto_lock_t key, bn;
+	unsigned int slot;
 	unsigned int ret;
 
-	key = mp_crypto_lock();
-	ret = _rsa_sign_fuse_locked(fuse, wrapped, wrappedlen, msg, len, sig);
-	mp_crypto_unlock(key);
+	key = _rsa_take(&slot);
+	bn = mp_crypto_bn_enter();
+	ret = _rsa_sign_fuse_locked(&_rsa_ws[slot], fuse, wrapped, wrappedlen, msg, len, sig);
+	mp_crypto_bn_leave(bn);
+	_rsa_give(slot, key);
 	return(ret);
 }
 

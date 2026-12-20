@@ -52,8 +52,8 @@ compare is mp_ct_memneq, and the select is a mask from mp_ct_mask held
 across mp_ct_barrier so the compiler cannot turn it back into a branch.
 Secret buffers are cleared with mp_crypto_wipe. Constant time is a property
 of the compiled code of each target. Sampling the public matrix from rho may
-reject, and the input checks above may return early. The buffers below are
-shared. One operation runs at a time.
+reject, and the input checks above may return early. Each slot of the
+module pool has its own scratch. A caller waits when every slot is held.
 
 With MP_CRYPTO_SCA the stored decapsulation key is s_hat share 0, the
 encapsulation key, H(ek), z share 0, s_hat share 1 and z share 1. s_hat is
@@ -137,34 +137,96 @@ static const int16_t _gamma[128] = {
 	2110, 1219, 2935, 394, 885, 2444, 2154, 1175,
 };
 
-static int16_t _a[_K][_K][_N];
-static int16_t _s[_K][_N];
-static int16_t _e[_K][_N];
-static int16_t _t[_K][_N];
-static int16_t _u[_K][_N];
-static int16_t _v[_N];
-static int16_t _tmp[_N];
-static uint8_t _ct2[MP_CRYPTO_MLKEM_CT];
-static uint8_t _jin[32 + MP_CRYPTO_MLKEM_CT];
+/** Scratch of one operation. The pool has MP_CRYPTO_MLKEM_SLOTS of these. */
+struct _mlkem_ws {
+	int16_t a[_K][_K][_N];
+	int16_t s[_K][_N];
+	int16_t e[_K][_N];
+	int16_t t[_K][_N];
+	int16_t u[_K][_N];
+	int16_t v[_N];
+	int16_t tmp[_N];
+	uint8_t ct2[MP_CRYPTO_MLKEM_CT];
+	uint8_t jin[32 + MP_CRYPTO_MLKEM_CT];
 #ifdef MP_CRYPTO_SCA
-static mp_crypto_mask_rng_t _rng;
-static mp_crypto_mask_keccak_t _kec;
-static uint8_t _prf0[_PRF_BYTES];
-static uint8_t _prf1[_PRF_BYTES];
-static uint8_t _m0[32];
-static uint8_t _m1[32];
-static uint8_t _g0[64];
-static uint8_t _g1[64];
-static uint8_t _kb0[32];
-static uint8_t _kb1[32];
-/** Refreshed key. The caller's buffer is copied here and written back once. */
-static uint8_t _dk2[MP_CRYPTO_MLKEM_PRIV];
-/** Share-1 inputs of one linear step, consumed only after share 0 is done. */
-static int16_t _hold[2][_N];
+	mp_crypto_mask_rng_t rng;
+	mp_crypto_mask_keccak_t kec;
+	uint8_t prf0[_PRF_BYTES];
+	uint8_t prf1[_PRF_BYTES];
+	uint8_t m0[32];
+	uint8_t m1[32];
+	uint8_t g0[64];
+	uint8_t g1[64];
+	uint8_t kb0[32];
+	uint8_t kb1[32];
+	/** Refreshed key. The caller's buffer is copied here and written back once. */
+	uint8_t dk2[MP_CRYPTO_MLKEM_PRIV];
+	/** Share-1 inputs of one linear step, consumed only after share 0 is done. */
+	int16_t hold[2][_N];
 #if MP_CRYPTO_SCA_SHUFFLE
-/** Order of one polynomial. From the mask generator, not from the secret. */
-static uint16_t _perm[_N];
+	/** Order of one polynomial. From the mask generator, not from the secret. */
+	uint16_t perm[_N];
 #endif
+#endif
+};
+
+static struct _mlkem_ws _mlkem_ws[MP_CRYPTO_MLKEM_SLOTS];
+MP_CRYPTO_POOL(_mlkem_pool, MP_CRYPTO_MLKEM_SLOTS);
+
+/* Helpers take the caller's slot as ws. Names stay the old scratch names. */
+#define _a (ws->a)
+#define _s (ws->s)
+#define _e (ws->e)
+#define _t (ws->t)
+#define _u (ws->u)
+#define _v (ws->v)
+#define _tmp (ws->tmp)
+#define _ct2 (ws->ct2)
+#define _jin (ws->jin)
+#ifdef MP_CRYPTO_SCA
+#define _rng (ws->rng)
+#define _kec (ws->kec)
+#define _prf0 (ws->prf0)
+#define _prf1 (ws->prf1)
+#define _m0 (ws->m0)
+#define _m1 (ws->m1)
+#define _g0 (ws->g0)
+#define _g1 (ws->g1)
+#define _kb0 (ws->kb0)
+#define _kb1 (ws->kb1)
+#define _dk2 (ws->dk2)
+#define _hold (ws->hold)
+#if MP_CRYPTO_SCA_SHUFFLE
+#define _perm (ws->perm)
+#endif
+#endif
+
+#ifdef MP_CRYPTO_MLKEM_TEST_HOLD
+static int _mlkem_held;
+static int _mlkem_held_max;
+static unsigned int _mlkem_depth_max;
+
+/** slot is this caller's. Its depth is not written again until give. */
+static void _mlkem_hold_enter(unsigned int slot) {
+	unsigned int d, dm;
+	int n, m;
+
+	d = _mlkem_pool_slots[slot].depth;
+	dm = __atomic_load_n(&_mlkem_depth_max, __ATOMIC_RELAXED);
+	while(d > dm && !__atomic_compare_exchange_n(&_mlkem_depth_max, &dm, d, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+		;
+	n = __atomic_add_fetch(&_mlkem_held, 1, __ATOMIC_SEQ_CST);
+	m = __atomic_load_n(&_mlkem_held_max, __ATOMIC_RELAXED);
+	while(n > m && !__atomic_compare_exchange_n(&_mlkem_held_max, &m, n, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+		;
+}
+
+static void _mlkem_hold_leave(void) {
+	__atomic_sub_fetch(&_mlkem_held, 1, __ATOMIC_SEQ_CST);
+}
+#else
+#define _mlkem_hold_enter(slot) ((void)(slot))
+#define _mlkem_hold_leave() ((void)0)
 #endif
 
 /** Quotient by q. u stays below (q - 1)^2, where one correction is enough. */
@@ -352,7 +414,7 @@ static void _sample(int16_t f[_N], const uint8_t rho[32], uint8_t x, uint8_t y) 
 	memset(buf, 0, sizeof(buf));
 }
 
-static void _gen_a(const uint8_t rho[32]) {
+static void _gen_a(struct _mlkem_ws *ws, const uint8_t rho[32]) {
 	int i, j;
 
 	for(i = 0; i < _K; i++)
@@ -362,7 +424,7 @@ static void _gen_a(const uint8_t rho[32]) {
 
 #if !defined(MP_CRYPTO_SCA) || !_MLKEM_ENCAPS_ON
 /** transpose is a public flag: 0 is A, 1 is A transposed. */
-static void _matvec(int16_t out[][_N], const int16_t vec[][_N], int transpose) {
+static void _matvec(struct _mlkem_ws *ws, int16_t out[][_N], const int16_t vec[][_N], int transpose) {
 	int i, j, n;
 
 	for(i = 0; i < _K; i++) {
@@ -404,7 +466,7 @@ static void _to_msg(uint8_t m[32], const int16_t f[_N]) {
 
 #endif
 
-static void _wipe(void) {
+static void _wipe(struct _mlkem_ws *ws) {
 	mp_crypto_wipe(_a, sizeof(_a));
 	mp_crypto_wipe(_s, sizeof(_s));
 	mp_crypto_wipe(_e, sizeof(_e));
@@ -433,7 +495,7 @@ static void _wipe(void) {
 }
 
 #if !defined(MP_CRYPTO_SCA) || !_MLKEM_ENCAPS_ON
-static void _encrypt(uint8_t *ct, const void *ek_in, const void *m_in, const uint8_t r[32]) {
+static void _encrypt(struct _mlkem_ws *ws, uint8_t *ct, const void *ek_in, const void *m_in, const uint8_t r[32]) {
 	const uint8_t *ek = ek_in;
 	const uint8_t *m = m_in;
 	uint8_t prf[192];
@@ -441,7 +503,7 @@ static void _encrypt(uint8_t *ct, const void *ek_in, const void *m_in, const uin
 	int i, n;
 	unsigned off;
 
-	_gen_a(ek + _K * MP_CRYPTO_MLKEM_POLY12);
+	_gen_a(ws, ek + _K * MP_CRYPTO_MLKEM_POLY12);
 	for(i = 0; i < _K; i++) {
 		_prf(prf, 64 * _ETA1, r, nonce++);
 		_cbd(_s[i], prf, _ETA1);
@@ -453,7 +515,7 @@ static void _encrypt(uint8_t *ct, const void *ek_in, const void *m_in, const uin
 	}
 	_prf(prf, 64 * _ETA2, r, nonce);
 	_cbd(_v, prf, _ETA2);
-	_matvec(_u, _s, 1);
+	_matvec(ws, _u, _s, 1);
 	for(i = 0; i < _K; i++) {
 		_invntt(_u[i]);
 		for(n = 0; n < _N; n++)
@@ -490,7 +552,7 @@ static void _encrypt(uint8_t *ct, const void *ek_in, const void *m_in, const uin
 #endif
 
 #ifndef MP_CRYPTO_SCA
-static void _decrypt(uint8_t m[32], const uint8_t *dk, const uint8_t *ct) {
+static void _decrypt(struct _mlkem_ws *ws, uint8_t m[32], const uint8_t *dk, const uint8_t *ct) {
 	unsigned off = 0;
 	int i, n;
 
@@ -539,7 +601,7 @@ static uint32_t _rand_q(mp_crypto_mask_rng_t *rng) {
 }
 
 /** 1 when every decoded coefficient is in [0, q). The scan itself does not branch on a coefficient. */
-static mp_bool_t _s_in_range(const uint8_t *s) {
+static mp_bool_t _s_in_range(struct _mlkem_ws *ws, const uint8_t *s) {
 	uint32_t bad = 0;
 	int i, n;
 
@@ -552,7 +614,7 @@ static mp_bool_t _s_in_range(const uint8_t *s) {
 }
 
 /** Standard s_hat and z, already in dk, become two shares. ek and H(ek) stay where they are. */
-static void _shares_split(mp_crypto_mask_rng_t *rng, uint8_t *dk) {
+static void _shares_split(struct _mlkem_ws *ws, mp_crypto_mask_rng_t *rng, uint8_t *dk) {
 	int i, n;
 
 	for(i = 0; i < _K; i++) {
@@ -576,7 +638,7 @@ static void _shares_split(mp_crypto_mask_rng_t *rng, uint8_t *dk) {
 	}
 }
 
-static void _shares_refresh(mp_crypto_mask_rng_t *rng, uint8_t *dk) {
+static void _shares_refresh(struct _mlkem_ws *ws, mp_crypto_mask_rng_t *rng, uint8_t *dk) {
 	uint8_t rz[32];
 	int i, n;
 
@@ -623,7 +685,7 @@ static void _shares_refresh(mp_crypto_mask_rng_t *rng, uint8_t *dk) {
 /**
  * Recombine the shares into a FIPS 203 key. Adding the two s_hat shares, and xoring the two z shares, is the unmasking this export exists to perform.
  */
-static void _shares_join(uint8_t *out, const uint8_t *dk) {
+static void _shares_join(struct _mlkem_ws *ws, uint8_t *out, const uint8_t *dk) {
 	int i, n;
 
 	for(i = 0; i < _K; i++) {
@@ -638,28 +700,28 @@ static void _shares_join(uint8_t *out, const uint8_t *dk) {
 		out[_Z_OFF + n] = (uint8_t)(dk[_Z_OFF + n] ^ dk[_Z1_OFF + n]);
 }
 
-static mp_ret_t _import_locked(const void *in, void *out) {
-	if(_s_in_range(in) != YES) {
-		_wipe();
+static mp_ret_t _import_locked(struct _mlkem_ws *ws, const void *in, void *out) {
+	if(_s_in_range(ws, in) != YES) {
+		_wipe(ws);
 		return(FALSE);
 	}
 	if(mp_crypto_mask_start(&_rng) != TRUE) {
-		_wipe();
+		_wipe(ws);
 		return(FALSE);
 	}
 	memcpy(out, in, MP_CRYPTO_MLKEM_DK);
-	_shares_split(&_rng, out);
+	_shares_split(ws, &_rng, out);
 	mp_crypto_mask_stop(&_rng);
-	_wipe();
+	_wipe(ws);
 	return(TRUE);
 }
 
-static mp_ret_t _export_locked(const void *in, void *out) {
+static mp_ret_t _export_locked(struct _mlkem_ws *ws, const void *in, void *out) {
 	if(mp_crypto_mask_start(&_rng) != TRUE)
 		return(FALSE);
-	_shares_join(out, in);
+	_shares_join(ws, out, in);
 	mp_crypto_mask_stop(&_rng);
-	_wipe();
+	_wipe(ws);
 	return(TRUE);
 }
 
@@ -674,13 +736,18 @@ static mp_ret_t _export_locked(const void *in, void *out) {
  */
 mp_ret_t mp_crypto_mlkem_priv_import(const void *in, unsigned int inlen, void *out, unsigned int outsize) {
 	mp_crypto_lock_t key;
+	unsigned int slot;
+	struct _mlkem_ws *ws;
 	mp_ret_t ret;
 
 	if(!in || !out || inlen != MP_CRYPTO_MLKEM_DK || outsize < MP_CRYPTO_MLKEM_PRIV)
 		return(FALSE);
-	key = mp_crypto_lock();
-	ret = _import_locked(in, out);
-	mp_crypto_unlock(key);
+	key = mp_crypto_pool_take(&_mlkem_pool, &slot);
+	ws = &_mlkem_ws[slot];
+	_mlkem_hold_enter(slot);
+	ret = _import_locked(ws, in, out);
+	_mlkem_hold_leave();
+	mp_crypto_pool_give(&_mlkem_pool, slot, key);
 	return(ret);
 }
 
@@ -695,13 +762,18 @@ mp_ret_t mp_crypto_mlkem_priv_import(const void *in, unsigned int inlen, void *o
  */
 mp_ret_t mp_crypto_mlkem_priv_export(const void *in, unsigned int inlen, void *out, unsigned int outsize) {
 	mp_crypto_lock_t key;
+	unsigned int slot;
+	struct _mlkem_ws *ws;
 	mp_ret_t ret;
 
 	if(!in || !out || inlen != MP_CRYPTO_MLKEM_PRIV || outsize < MP_CRYPTO_MLKEM_DK)
 		return(FALSE);
-	key = mp_crypto_lock();
-	ret = _export_locked(in, out);
-	mp_crypto_unlock(key);
+	key = mp_crypto_pool_take(&_mlkem_pool, &slot);
+	ws = &_mlkem_ws[slot];
+	_mlkem_hold_enter(slot);
+	ret = _export_locked(ws, in, out);
+	_mlkem_hold_leave();
+	mp_crypto_pool_give(&_mlkem_pool, slot, key);
 	return(ret);
 }
 
@@ -804,7 +876,8 @@ static void _compress_eq(mp_crypto_mask_rng_t *rng, uint32_t eq[2], const uint32
 	mp_crypto_wipe(b, sizeof(b));
 }
 
-static void _perm_new(mp_crypto_mask_rng_t *rng) {
+static void _perm_new(struct _mlkem_ws *ws, mp_crypto_mask_rng_t *rng) {
+	(void)ws;
 #if MP_CRYPTO_SCA_SHUFFLE
 	mp_crypto_mask_shuffle(rng, _perm, (unsigned int)_N);
 #else
@@ -812,7 +885,8 @@ static void _perm_new(mp_crypto_mask_rng_t *rng) {
 #endif
 }
 
-static unsigned int _perm_at(unsigned int i) {
+static unsigned int _perm_at(struct _mlkem_ws *ws, unsigned int i) {
+	(void)ws;
 #if MP_CRYPTO_SCA_SHUFFLE
 	return(_perm[i]);
 #else
@@ -820,7 +894,7 @@ static unsigned int _perm_at(unsigned int i) {
 #endif
 }
 
-static void _prf_m(mp_crypto_mask_rng_t *rng, uint8_t *o0, uint8_t *o1, unsigned int len, const uint8_t *r0, const uint8_t *r1, uint8_t nonce) {
+static void _prf_m(struct _mlkem_ws *ws, mp_crypto_mask_rng_t *rng, uint8_t *o0, uint8_t *o1, unsigned int len, const uint8_t *r0, const uint8_t *r1, uint8_t nonce) {
 	uint8_t nb = nonce;
 
 	mp_crypto_mask_keccak_init(&_kec, 136, 0x1F);
@@ -831,15 +905,15 @@ static void _prf_m(mp_crypto_mask_rng_t *rng, uint8_t *o0, uint8_t *o1, unsigned
 	nb = 0;
 }
 
-static void _cbd_m(mp_crypto_mask_rng_t *rng, int16_t *f0, int16_t *f1, const uint8_t *b0, const uint8_t *b1, int eta) {
+static void _cbd_m(struct _mlkem_ws *ws, mp_crypto_mask_rng_t *rng, int16_t *f0, int16_t *f1, const uint8_t *b0, const uint8_t *b1, int eta) {
 	unsigned int step;
 	int i, j;
 
-	_perm_new(rng);
+	_perm_new(ws, rng);
 	for(step = 0; step < (unsigned int)_N; step++) {
 		uint32_t x[2], y[2], bit[2];
 
-		i = (int)_perm_at(step);
+		i = (int)_perm_at(ws, step);
 		x[0] = 0;
 		x[1] = 0;
 		y[0] = 0;
@@ -870,7 +944,7 @@ static void _cbd_m(mp_crypto_mask_rng_t *rng, int16_t *f0, int16_t *f1, const ui
 }
 
 /** w = v - INTT(s^T NTT(u)) on arithmetic shares, then Compress_1 into Boolean message shares. */
-static void _open_m(mp_crypto_mask_rng_t *rng, const uint8_t *dk, const uint8_t *ct) {
+static void _open_m(struct _mlkem_ws *ws, mp_crypto_mask_rng_t *rng, const uint8_t *dk, const uint8_t *ct) {
 	unsigned int off = 0;
 	uint32_t lo, hi;
 	int i, n, pass;
@@ -915,10 +989,10 @@ static void _open_m(mp_crypto_mask_rng_t *rng, const uint8_t *dk, const uint8_t 
 	_bin(1, 1, &lo, &hi);
 	memset(_m0, 0, sizeof(_m0));
 	memset(_m1, 0, sizeof(_m1));
-	_perm_new(rng);
+	_perm_new(ws, rng);
 	for(n = 0; n < _N; n++) {
 		uint32_t x[2], bit[2];
-		unsigned int c = _perm_at((unsigned int)n);
+		unsigned int c = _perm_at(ws, (unsigned int)n);
 
 		x[0] = mp_ct_barrier((uint32_t)(uint16_t)_t[0][c]);
 		mp_crypto_mask_gap(NULL, 0);
@@ -936,12 +1010,12 @@ static void _open_m(mp_crypto_mask_rng_t *rng, const uint8_t *dk, const uint8_t 
 		MP_CRYPTO_MASK_PROBE(_m0[n]);
 }
 
-static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *r0, const uint8_t *r1) {
+static void _reenc(struct _mlkem_ws *ws, mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *r0, const uint8_t *r1) {
 	uint8_t nonce = 0;
 	int16_t lift = _decompress(1, 1);
 	int i, j, n;
 
-	_gen_a(ek + _K * MP_CRYPTO_MLKEM_POLY12);
+	_gen_a(ws, ek + _K * MP_CRYPTO_MLKEM_POLY12);
 	for(i = 0; i < _K; i++) {
 		memset(_u[i], 0, sizeof(_u[i]));
 		memset(_s[i], 0, sizeof(_s[i]));
@@ -949,8 +1023,8 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 	memset(_e[0], 0, sizeof(_e[0]));
 	memset(_e[1], 0, sizeof(_e[1]));
 	for(j = 0; j < _K; j++) {
-		_prf_m(rng, _prf0, _prf1, (unsigned)(64 * _ETA1), r0, r1, nonce++);
-		_cbd_m(rng, _t[0], _t[1], _prf0, _prf1, _ETA1);
+		_prf_m(ws, rng, _prf0, _prf1, (unsigned)(64 * _ETA1), r0, r1, nonce++);
+		_cbd_m(ws, rng, _t[0], _t[1], _prf0, _prf1, _ETA1);
 		_ntt(_t[0]);
 		mp_crypto_mask_gap(NULL, 0);
 		_ntt(_t[1]);
@@ -975,8 +1049,8 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 		mp_crypto_mask_gap(_tmp, sizeof(_tmp));
 	}
 	for(i = 0; i < _K; i++) {
-		_prf_m(rng, _prf0, _prf1, (unsigned)(64 * _ETA2), r0, r1, nonce++);
-		_cbd_m(rng, _t[0], _t[1], _prf0, _prf1, _ETA2);
+		_prf_m(ws, rng, _prf0, _prf1, (unsigned)(64 * _ETA2), r0, r1, nonce++);
+		_cbd_m(ws, rng, _t[0], _t[1], _prf0, _prf1, _ETA2);
 		_invntt(_u[i]);
 		for(n = 0; n < _N; n++)
 			_u[i][n] = _add(_u[i][n], _t[0][n]);
@@ -985,8 +1059,8 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 		for(n = 0; n < _N; n++)
 			_s[i][n] = _add(_s[i][n], _t[1][n]);
 	}
-	_prf_m(rng, _prf0, _prf1, (unsigned)(64 * _ETA2), r0, r1, nonce);
-	_cbd_m(rng, _t[0], _t[1], _prf0, _prf1, _ETA2);
+	_prf_m(ws, rng, _prf0, _prf1, (unsigned)(64 * _ETA2), r0, r1, nonce);
+	_cbd_m(ws, rng, _t[0], _t[1], _prf0, _prf1, _ETA2);
 	_invntt(_e[0]);
 	for(n = 0; n < _N; n++)
 		_e[0][n] = _add(_e[0][n], _t[0][n]);
@@ -994,10 +1068,10 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 	_invntt(_e[1]);
 	for(n = 0; n < _N; n++)
 		_e[1][n] = _add(_e[1][n], _t[1][n]);
-	_perm_new(rng);
+	_perm_new(ws, rng);
 	for(n = 0; n < _N; n++) {
 		uint32_t bit[2];
-		unsigned int c = _perm_at((unsigned int)n);
+		unsigned int c = _perm_at(ws, (unsigned int)n);
 
 		_bit_at(bit, _m0, _m1, c);
 		mp_crypto_mask_b2a_q(rng, bit, (uint32_t)_Q);
@@ -1013,14 +1087,14 @@ static void _reenc(mp_crypto_mask_rng_t *rng, const uint8_t *ek, const uint8_t *
 }
 
 /** OR of per-coefficient compression mismatches. A zero word means the ciphertext matches. */
-static void _ct_eq(mp_crypto_mask_rng_t *rng, uint32_t mis[2], const int16_t *a0, const int16_t *a1, const uint8_t *bytes, int d) {
+static void _ct_eq(struct _mlkem_ws *ws, mp_crypto_mask_rng_t *rng, uint32_t mis[2], const int16_t *a0, const int16_t *a1, const uint8_t *bytes, int d) {
 	int n;
 
 	_decode(_v, bytes, d, _N);
-	_perm_new(rng);
+	_perm_new(ws, rng);
 	for(n = 0; n < _N; n++) {
 		uint32_t x[2], eq[2];
-		unsigned int c = _perm_at((unsigned int)n);
+		unsigned int c = _perm_at(ws, (unsigned int)n);
 
 		x[0] = mp_ct_barrier((uint32_t)(uint16_t)a0[c]);
 		mp_crypto_mask_gap(NULL, 0);
@@ -1063,7 +1137,7 @@ static void _nz_mask(mp_crypto_mask_rng_t *rng, uint32_t m[2], const uint32_t x[
 }
 
 /** k = k' ^ (m & (k' ^ z)). m is a Boolean mask, all ones or all zeros. */
-static void _fo_select(mp_crypto_mask_rng_t *rng, const uint32_t m[2]) {
+static void _fo_select(struct _mlkem_ws *ws, mp_crypto_mask_rng_t *rng, const uint32_t m[2]) {
 	uint8_t d0[32], d1[32];
 	int i;
 
@@ -1091,7 +1165,7 @@ static void _fo_select(mp_crypto_mask_rng_t *rng, const uint32_t m[2]) {
 	mp_crypto_wipe(d1, sizeof(d1));
 }
 
-static mp_bool_t _decaps_sca(const void *in, void *out, const void *ct, unsigned int ctlen, uint8_t *ss) {
+static mp_bool_t _decaps_sca(struct _mlkem_ws *ws, const void *in, void *out, const void *ct, unsigned int ctlen, uint8_t *ss) {
 	const uint8_t *dk = in;
 	const uint8_t *c = ct;
 	const uint8_t *ek;
@@ -1106,7 +1180,7 @@ static mp_bool_t _decaps_sca(const void *in, void *out, const void *ct, unsigned
 	if(mp_crypto_mask_start(&_rng) != TRUE)
 		return(NO);
 	memcpy(_dk2, dk, sizeof(_dk2));
-	_shares_refresh(&_rng, _dk2);
+	_shares_refresh(ws, &_rng, _dk2);
 	ek = _dk2 + _EK_OFF;
 	/* J uses z and does not depend on the message, so it runs before the re-encryption. */
 	mp_crypto_mask_keccak_init(&_kec, 136, 0x1F);
@@ -1115,28 +1189,28 @@ static mp_bool_t _decaps_sca(const void *in, void *out, const void *ct, unsigned
 	mp_crypto_mask_keccak_squeeze(&_kec, &_rng, _kb0, _kb1, 32);
 	mp_crypto_mask_keccak_wipe(&_kec);
 	MP_CRYPTO_MASK_PROBE(_kb0[0]);
-	_open_m(&_rng, _dk2, c);
+	_open_m(ws, &_rng, _dk2, c);
 	mp_crypto_mask_keccak_init(&_kec, 72, 0x06);
 	mp_crypto_mask_keccak_absorb(&_kec, &_rng, _m0, _m1, 32);
 	mp_crypto_mask_keccak_absorb(&_kec, &_rng, _dk2 + _H_OFF, NULL, 32);
 	mp_crypto_mask_keccak_squeeze(&_kec, &_rng, _g0, _g1, 64);
 	mp_crypto_mask_keccak_wipe(&_kec);
 	MP_CRYPTO_MASK_PROBE(_g0[0]);
-	_reenc(&_rng, ek, _g0 + 32, _g1 + 32);
+	_reenc(ws, &_rng, ek, _g0 + 32, _g1 + 32);
 	mis[0] = 0;
 	mis[1] = 0;
 	off = 0;
 	for(i = 0; i < _K; i++) {
-		_ct_eq(&_rng, mis, _u[i], _s[i], c + off, _DU);
+		_ct_eq(ws, &_rng, mis, _u[i], _s[i], c + off, _DU);
 		off += _DU * _N / 8;
 	}
-	_ct_eq(&_rng, mis, _e[0], _e[1], c + off, _DV);
+	_ct_eq(ws, &_rng, mis, _e[0], _e[1], c + off, _DV);
 	/* The equality bit stays shared. Only the bytes handed back are opened. */
 	{
 		uint32_t sel[2];
 
 		_nz_mask(&_rng, sel, mis);
-		_fo_select(&_rng, sel);
+		_fo_select(ws, &_rng, sel);
 		mp_crypto_wipe(sel, sizeof(sel));
 		for(i = 0; i < 32; i++)
 			ss[i] = (uint8_t)(mp_ct_barrier(_g0[i]) ^ mp_ct_barrier(_g1[i]));
@@ -1144,7 +1218,7 @@ static mp_bool_t _decaps_sca(const void *in, void *out, const void *ct, unsigned
 	memcpy(out, _dk2, sizeof(_dk2));
 	mp_crypto_wipe(mis, sizeof(mis));
 	mp_crypto_mask_stop(&_rng);
-	_wipe();
+	_wipe(ws);
 	return(YES);
 }
 
@@ -1165,7 +1239,7 @@ static void _bool_split(mp_crypto_mask_rng_t *rng, uint8_t *a, uint8_t *b, const
  * not added back together. rho is public, so the rejection sampler may branch
  * once the shares have been opened.
  */
-static mp_ret_t _keypair_sca(const void *seed, unsigned int seedlen, void *priv, void *pub) {
+static mp_ret_t _keypair_sca(struct _mlkem_ws *ws, const void *seed, unsigned int seedlen, void *priv, void *pub) {
 	const uint8_t *d = seed;
 	uint8_t *ek = pub;
 	uint8_t *dk = priv;
@@ -1190,14 +1264,14 @@ static mp_ret_t _keypair_sca(const void *seed, unsigned int seedlen, void *priv,
 	for(n = 0; n < 32; n++)
 		rho[n] = (uint8_t)(mp_ct_barrier(_g0[n]) ^ mp_ct_barrier(_g1[n]));
 	mp_ct_public_mem(rho, sizeof(rho));
-	_gen_a(rho);
+	_gen_a(ws, rho);
 	for(i = 0; i < _K; i++) {
 		memset(_u[i], 0, sizeof(_u[i]));
 		memset(_e[i], 0, sizeof(_e[i]));
 	}
 	for(j = 0; j < _K; j++) {
-		_prf_m(&_rng, _prf0, _prf1, (unsigned)(64 * _ETA1), _g0 + 32, _g1 + 32, nonce++);
-		_cbd_m(&_rng, _t[0], _t[1], _prf0, _prf1, _ETA1);
+		_prf_m(ws, &_rng, _prf0, _prf1, (unsigned)(64 * _ETA1), _g0 + 32, _g1 + 32, nonce++);
+		_cbd_m(ws, &_rng, _t[0], _t[1], _prf0, _prf1, _ETA1);
 		_ntt(_t[0]);
 		mp_crypto_mask_gap(NULL, 0);
 		_ntt(_t[1]);
@@ -1217,8 +1291,8 @@ static mp_ret_t _keypair_sca(const void *seed, unsigned int seedlen, void *priv,
 		mp_crypto_mask_gap(_tmp, sizeof(_tmp));
 	}
 	for(i = 0; i < _K; i++) {
-		_prf_m(&_rng, _prf0, _prf1, (unsigned)(64 * _ETA1), _g0 + 32, _g1 + 32, nonce++);
-		_cbd_m(&_rng, _t[0], _t[1], _prf0, _prf1, _ETA1);
+		_prf_m(ws, &_rng, _prf0, _prf1, (unsigned)(64 * _ETA1), _g0 + 32, _g1 + 32, nonce++);
+		_cbd_m(ws, &_rng, _t[0], _t[1], _prf0, _prf1, _ETA1);
 		_ntt(_t[0]);
 		mp_crypto_mask_gap(NULL, 0);
 		_ntt(_t[1]);
@@ -1243,7 +1317,7 @@ static mp_ret_t _keypair_sca(const void *seed, unsigned int seedlen, void *priv,
 	mp_ct_public_mem(dk + _H_OFF, 32);
 	mp_crypto_wipe(rho, sizeof(rho));
 	mp_crypto_mask_stop(&_rng);
-	_wipe();
+	_wipe(ws);
 	return(TRUE);
 }
 
@@ -1252,7 +1326,7 @@ static mp_ret_t _keypair_sca(const void *seed, unsigned int seedlen, void *priv,
 static mp_bool_t _ek_ok(const uint8_t *ek);
 
 /** Open the re-encryption shares into a ciphertext. The sum is public. */
-static void _open_ct(uint8_t *ct) {
+static void _open_ct(struct _mlkem_ws *ws, uint8_t *ct) {
 	unsigned int off = 0;
 	int i, n;
 
@@ -1274,7 +1348,7 @@ static void _open_ct(uint8_t *ct) {
 }
 
 /** _m0 and _m1 already hold the Boolean shares of m. The generator is running. */
-static unsigned int _encaps_from_shares(const void *pub, uint8_t *ss, uint8_t *ct) {
+static unsigned int _encaps_from_shares(struct _mlkem_ws *ws, const void *pub, uint8_t *ss, uint8_t *ct) {
 	uint8_t h[32];
 	int i;
 
@@ -1284,18 +1358,18 @@ static unsigned int _encaps_from_shares(const void *pub, uint8_t *ss, uint8_t *c
 	mp_crypto_mask_keccak_absorb(&_kec, &_rng, h, NULL, 32);
 	mp_crypto_mask_keccak_squeeze(&_kec, &_rng, _g0, _g1, 64);
 	mp_crypto_mask_keccak_wipe(&_kec);
-	_reenc(&_rng, pub, _g0 + 32, _g1 + 32);
-	_open_ct(ct);
+	_reenc(ws, &_rng, pub, _g0 + 32, _g1 + 32);
+	_open_ct(ws, ct);
 	mp_ct_public_mem(ct, MP_CRYPTO_MLKEM_CT);
 	for(i = 0; i < 32; i++)
 		ss[i] = (uint8_t)(mp_ct_barrier(_g0[i]) ^ mp_ct_barrier(_g1[i]));
 	mp_crypto_wipe(h, sizeof(h));
 	mp_crypto_mask_stop(&_rng);
-	_wipe();
+	_wipe(ws);
 	return(MP_CRYPTO_MLKEM_CT);
 }
 
-static unsigned int _encaps_sca(const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct) {
+static unsigned int _encaps_sca(struct _mlkem_ws *ws, const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct) {
 	if(!pub || !coins || !ss || !ct || coinslen != MP_CRYPTO_MLKEM_COINS)
 		return(0);
 	if(_ek_ok(pub) != YES)
@@ -1303,10 +1377,10 @@ static unsigned int _encaps_sca(const void *pub, const void *coins, unsigned int
 	if(mp_crypto_mask_start(&_rng) != TRUE)
 		return(0);
 	_bool_split(&_rng, _m0, _m1, coins, 32);
-	return(_encaps_from_shares(pub, ss, ct));
+	return(_encaps_from_shares(ws, pub, ss, ct));
 }
 
-static unsigned int _encaps_rng_sca(const void *pub, uint8_t *ss, uint8_t *ct) {
+static unsigned int _encaps_rng_sca(struct _mlkem_ws *ws, const void *pub, uint8_t *ss, uint8_t *ct) {
 	if(!pub || !ss || !ct)
 		return(0);
 	if(_ek_ok(pub) != YES)
@@ -1315,16 +1389,16 @@ static unsigned int _encaps_rng_sca(const void *pub, uint8_t *ss, uint8_t *ct) {
 		return(0);
 #ifndef SUPPORT_COMMON_CRYPTO_RNG
 	mp_crypto_mask_stop(&_rng);
-	_wipe();
+	_wipe(ws);
 	return(0);
 #else
 	if(mp_crypto_rng_bytes(_m0, MP_CRYPTO_MLKEM_COINS) != TRUE) {
 		mp_crypto_mask_stop(&_rng);
-		_wipe();
+		_wipe(ws);
 		return(0);
 	}
 	mp_crypto_mask_fill(&_rng, _m1, MP_CRYPTO_MLKEM_COINS);
-	return(_encaps_from_shares(pub, ss, ct));
+	return(_encaps_from_shares(ws, pub, ss, ct));
 #endif
 }
 
@@ -1332,9 +1406,9 @@ static unsigned int _encaps_rng_sca(const void *pub, uint8_t *ss, uint8_t *ct) {
 
 #endif
 
-static mp_ret_t _mlkem_keypair_locked(const void *seed, unsigned int seedlen, void *priv, void *pub) {
+static mp_ret_t _mlkem_keypair_locked(struct _mlkem_ws *ws, const void *seed, unsigned int seedlen, void *priv, void *pub) {
 #ifdef MP_CRYPTO_SCA
-	return(_keypair_sca(seed, seedlen, priv, pub));
+	return(_keypair_sca(ws, seed, seedlen, priv, pub));
 #else
 	const uint8_t *d;
 	uint8_t gin[33], gout[64], prf[192];
@@ -1350,7 +1424,7 @@ static mp_ret_t _mlkem_keypair_locked(const void *seed, unsigned int seedlen, vo
 	memcpy(gin, d, 32);
 	gin[32] = (uint8_t)_K;
 	mp_crypto_sha3_512(gin, 33, gout);
-	_gen_a(gout);
+	_gen_a(ws, gout);
 	for(i = 0; i < _K; i++) {
 		_prf(prf, 64 * _ETA1, gout + 32, nonce++);
 		_cbd(_s[i], prf, _ETA1);
@@ -1361,7 +1435,7 @@ static mp_ret_t _mlkem_keypair_locked(const void *seed, unsigned int seedlen, vo
 		_cbd(_e[i], prf, _ETA1);
 		_ntt(_e[i]);
 	}
-	_matvec(_t, _s, 0);
+	_matvec(ws, _t, _s, 0);
 	for(i = 0; i < _K; i++) {
 		int n;
 
@@ -1385,7 +1459,7 @@ static mp_ret_t _mlkem_keypair_locked(const void *seed, unsigned int seedlen, vo
 	mp_crypto_wipe(gin, sizeof(gin));
 	mp_crypto_wipe(gout, sizeof(gout));
 	mp_crypto_wipe(prf, sizeof(prf));
-	_wipe();
+	_wipe(ws);
 	return(TRUE);
 #endif
 }
@@ -1406,13 +1480,18 @@ static mp_ret_t _mlkem_keypair_locked(const void *seed, unsigned int seedlen, vo
  */
 mp_ret_t mp_crypto_mlkem_keypair(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize) {
 	mp_crypto_lock_t key;
+	unsigned int slot;
+	struct _mlkem_ws *ws;
 	mp_ret_t ret;
 
 	if(privsize < MP_CRYPTO_MLKEM_PRIV || pubsize < MP_CRYPTO_MLKEM_PUB)
 		return(FALSE);
-	key = mp_crypto_lock();
-	ret = _mlkem_keypair_locked(seed, seedlen, priv, pub);
-	mp_crypto_unlock(key);
+	key = mp_crypto_pool_take(&_mlkem_pool, &slot);
+	ws = &_mlkem_ws[slot];
+	_mlkem_hold_enter(slot);
+	ret = _mlkem_keypair_locked(ws, seed, seedlen, priv, pub);
+	_mlkem_hold_leave();
+	mp_crypto_pool_give(&_mlkem_pool, slot, key);
 	return(ret);
 }
 
@@ -1430,9 +1509,9 @@ static mp_bool_t _ek_ok(const uint8_t *ek) {
 	return(YES);
 }
 
-static unsigned int _mlkem_encaps_locked(const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct) {
+static unsigned int _mlkem_encaps_locked(struct _mlkem_ws *ws, const void *pub, const void *coins, unsigned int coinslen, uint8_t *ss, uint8_t *ct) {
 #if defined(MP_CRYPTO_SCA) && _MLKEM_ENCAPS_ON
-	return(_encaps_sca(pub, coins, coinslen, ss, ct));
+	return(_encaps_sca(ws, pub, coins, coinslen, ss, ct));
 #else
 	uint8_t gin[64], gout[64];
 
@@ -1443,11 +1522,11 @@ static unsigned int _mlkem_encaps_locked(const void *pub, const void *coins, uns
 	mp_crypto_sha3_256(pub, MP_CRYPTO_MLKEM_PUB, gin + 32);
 	memcpy(gin, coins, 32);
 	mp_crypto_sha3_512(gin, 64, gout);
-	_encrypt(ct, pub, coins, gout + 32);
+	_encrypt(ws, ct, pub, coins, gout + 32);
 	memcpy(ss, gout, 32);
 	mp_crypto_wipe(gin, sizeof(gin));
 	mp_crypto_wipe(gout, sizeof(gout));
-	_wipe();
+	_wipe(ws);
 	return(MP_CRYPTO_MLKEM_CT);
 #endif
 }
@@ -1471,25 +1550,31 @@ static unsigned int _mlkem_encaps_locked(const void *pub, const void *coins, uns
  */
 unsigned int mp_crypto_mlkem_encaps(const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize) {
 	mp_crypto_lock_t key;
+	unsigned int slot;
+	struct _mlkem_ws *ws;
 	unsigned int ret;
 
 	if(publen != MP_CRYPTO_MLKEM_PUB || sssize < MP_CRYPTO_MLKEM_SS || ctsize < MP_CRYPTO_MLKEM_CT)
 		return(0);
-	key = mp_crypto_lock();
-	ret = _mlkem_encaps_locked(pub, coins, coinslen, ss, ct);
-	mp_crypto_unlock(key);
+	key = mp_crypto_pool_take(&_mlkem_pool, &slot);
+	ws = &_mlkem_ws[slot];
+	_mlkem_hold_enter(slot);
+	ret = _mlkem_encaps_locked(ws, pub, coins, coinslen, ss, ct);
+	_mlkem_hold_leave();
+	mp_crypto_pool_give(&_mlkem_pool, slot, key);
 	return(ret);
 }
 
-static unsigned int _mlkem_encaps_rng_locked(const void *pub, uint8_t *ss, uint8_t *ct) {
+static unsigned int _mlkem_encaps_rng_locked(struct _mlkem_ws *ws, const void *pub, uint8_t *ss, uint8_t *ct) {
 #if defined(MP_CRYPTO_SCA) && _MLKEM_ENCAPS_ON
-	return(_encaps_rng_sca(pub, ss, ct));
+	return(_encaps_rng_sca(ws, pub, ss, ct));
 #else
 	if(!pub || !ss || !ct)
 		return(0);
 	if(_ek_ok(pub) != YES)
 		return(0);
 #ifndef SUPPORT_COMMON_CRYPTO_RNG
+	(void)ws;
 	return(0);
 #else
 	{
@@ -1500,7 +1585,7 @@ static unsigned int _mlkem_encaps_rng_locked(const void *pub, uint8_t *ss, uint8
 			mp_crypto_wipe(m, sizeof(m));
 			return(0);
 		}
-		n = _mlkem_encaps_locked(pub, m, MP_CRYPTO_MLKEM_COINS, ss, ct);
+		n = _mlkem_encaps_locked(ws, pub, m, MP_CRYPTO_MLKEM_COINS, ss, ct);
 		mp_crypto_wipe(m, sizeof(m));
 		return(n);
 	}
@@ -1526,13 +1611,18 @@ static unsigned int _mlkem_encaps_rng_locked(const void *pub, uint8_t *ss, uint8
  */
 unsigned int mp_crypto_mlkem_encaps_rng(const void *pub, unsigned int publen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize) {
 	mp_crypto_lock_t key;
+	unsigned int slot;
+	struct _mlkem_ws *ws;
 	unsigned int ret;
 
 	if(publen != MP_CRYPTO_MLKEM_PUB || sssize < MP_CRYPTO_MLKEM_SS || ctsize < MP_CRYPTO_MLKEM_CT)
 		return(0);
-	key = mp_crypto_lock();
-	ret = _mlkem_encaps_rng_locked(pub, ss, ct);
-	mp_crypto_unlock(key);
+	key = mp_crypto_pool_take(&_mlkem_pool, &slot);
+	ws = &_mlkem_ws[slot];
+	_mlkem_hold_enter(slot);
+	ret = _mlkem_encaps_rng_locked(ws, pub, ss, ct);
+	_mlkem_hold_leave();
+	mp_crypto_pool_give(&_mlkem_pool, slot, key);
 	return(ret);
 }
 
@@ -1551,9 +1641,9 @@ static mp_bool_t _hash_ok(const uint8_t *dk) {
 	return(ok);
 }
 
-static mp_bool_t _mlkem_decaps_locked(const void *in, void *out, const void *ct, unsigned int ctlen, uint8_t *ss) {
+static mp_bool_t _mlkem_decaps_locked(struct _mlkem_ws *ws, const void *in, void *out, const void *ct, unsigned int ctlen, uint8_t *ss) {
 #ifdef MP_CRYPTO_SCA
-	return(_decaps_sca(in, out, ct, ctlen, ss));
+	return(_decaps_sca(ws, in, out, ct, ctlen, ss));
 #else
 	const uint8_t *dk = in;
 	const uint8_t *ek;
@@ -1569,11 +1659,11 @@ static mp_bool_t _mlkem_decaps_locked(const void *in, void *out, const void *ct,
 	ek = dk + _K * MP_CRYPTO_MLKEM_POLY12;
 	h = dk + _H_OFF;
 	z = dk + _Z_OFF;
-	_decrypt(m, dk, ct);
+	_decrypt(ws, m, dk, ct);
 	memcpy(gin, m, 32);
 	memcpy(gin + 32, h, 32);
 	mp_crypto_sha3_512(gin, 64, gout);
-	_encrypt(_ct2, ek, m, gout + 32);
+	_encrypt(ws, _ct2, ek, m, gout + 32);
 	bad = mp_ct_memneq(ct, _ct2, MP_CRYPTO_MLKEM_CT);
 	memcpy(_jin, z, 32);
 	memcpy(_jin + 32, ct, MP_CRYPTO_MLKEM_CT);
@@ -1593,7 +1683,7 @@ static mp_bool_t _mlkem_decaps_locked(const void *in, void *out, const void *ct,
 	mp_crypto_wipe(gin, sizeof(gin));
 	mp_crypto_wipe(gout, sizeof(gout));
 	mp_crypto_wipe(reject, sizeof(reject));
-	_wipe();
+	_wipe(ws);
 	return(YES);
 #endif
 }
@@ -1617,13 +1707,18 @@ static mp_bool_t _mlkem_decaps_locked(const void *in, void *out, const void *ct,
  */
 mp_bool_t mp_crypto_mlkem_decaps(void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize) {
 	mp_crypto_lock_t key;
+	unsigned int slot;
+	struct _mlkem_ws *ws;
 	mp_bool_t ret;
 
 	if(privlen != MP_CRYPTO_MLKEM_PRIV || sssize < MP_CRYPTO_MLKEM_SS)
 		return(NO);
-	key = mp_crypto_lock();
-	ret = _mlkem_decaps_locked(priv, priv, ct, ctlen, ss);
-	mp_crypto_unlock(key);
+	key = mp_crypto_pool_take(&_mlkem_pool, &slot);
+	ws = &_mlkem_ws[slot];
+	_mlkem_hold_enter(slot);
+	ret = _mlkem_decaps_locked(ws, priv, priv, ct, ctlen, ss);
+	_mlkem_hold_leave();
+	mp_crypto_pool_give(&_mlkem_pool, slot, key);
 	return(ret);
 }
 
@@ -1647,13 +1742,18 @@ mp_bool_t mp_crypto_mlkem_decaps(void *priv, unsigned int privlen, const void *c
  */
 mp_bool_t mp_crypto_mlkem_decaps_to(const void *priv_in, unsigned int privlen, void *priv_out, unsigned int privoutsize, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize) {
 	mp_crypto_lock_t key;
+	unsigned int slot;
+	struct _mlkem_ws *ws;
 	mp_bool_t ret;
 
 	if(privlen != MP_CRYPTO_MLKEM_PRIV || privoutsize < MP_CRYPTO_MLKEM_PRIV || sssize < MP_CRYPTO_MLKEM_SS)
 		return(NO);
-	key = mp_crypto_lock();
-	ret = _mlkem_decaps_locked(priv_in, priv_out, ct, ctlen, ss);
-	mp_crypto_unlock(key);
+	key = mp_crypto_pool_take(&_mlkem_pool, &slot);
+	ws = &_mlkem_ws[slot];
+	_mlkem_hold_enter(slot);
+	ret = _mlkem_decaps_locked(ws, priv_in, priv_out, ct, ctlen, ss);
+	_mlkem_hold_leave();
+	mp_crypto_pool_give(&_mlkem_pool, slot, key);
 	return(ret);
 }
 
@@ -1670,19 +1770,15 @@ static mp_bool_t _mlkem_decaps_fuse_locked(const mp_crypto_fuse_t *fuse, const v
 		return(NO);
 #endif
 	ok = mp_arch_mlkem_decaps_fuse(fuse, wrapped, wrappedlen, ct, ctlen, ss);
-	if(ok != YES && said == NO) {
+	if(ok != YES && !__atomic_exchange_n(&said, YES, __ATOMIC_RELAXED))
 		mp_printk("ML-KEM: the accelerator refused the fuse");
-		said = YES;
-	}
 	return(ok);
 #else
 	(void)fuse;
 	(void)wrapped;
 	(void)wrappedlen;
-	if(said == NO) {
+	if(!__atomic_exchange_n(&said, YES, __ATOMIC_RELAXED))
 		mp_printk("ML-KEM: this build has no fuse");
-		said = YES;
-	}
 	return(NO);
 #endif
 }
@@ -1705,17 +1801,35 @@ static mp_bool_t _mlkem_decaps_fuse_locked(const mp_crypto_fuse_t *fuse, const v
  * @return YES when the accelerator wrote ss, NO when this series has none
  */
 mp_bool_t mp_crypto_mlkem_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize) {
-	mp_crypto_lock_t key;
-	mp_bool_t ret;
-
 	if(sssize < MP_CRYPTO_MLKEM_SS)
 		return(NO);
-	key = mp_crypto_lock();
-	ret = _mlkem_decaps_fuse_locked(fuse, wrapped, wrappedlen, ct, ctlen, ss);
-	mp_crypto_unlock(key);
-	return(ret);
+	return(_mlkem_decaps_fuse_locked(fuse, wrapped, wrappedlen, ct, ctlen, ss));
 }
 
+
+
+#undef _a
+#undef _s
+#undef _e
+#undef _t
+#undef _u
+#undef _v
+#undef _tmp
+#undef _ct2
+#undef _jin
+#undef _rng
+#undef _kec
+#undef _prf0
+#undef _prf1
+#undef _m0
+#undef _m1
+#undef _g0
+#undef _g1
+#undef _kb0
+#undef _kb1
+#undef _dk2
+#undef _hold
+#undef _perm
 
 /**@}*/
 

@@ -40,6 +40,16 @@
 	#ifndef MP_CRYPTO_HQC_LEVEL
 		#define MP_CRYPTO_HQC_LEVEL 1
 	#endif
+	/**
+	 * Workspaces. Operations on different cores at once; a caller never
+	 * fails for lack of one, it waits.
+	 */
+	#ifndef MP_CRYPTO_HQC_SLOTS
+		#define MP_CRYPTO_HQC_SLOTS 1
+	#endif
+	#if MP_CRYPTO_HQC_SLOTS < 1 || MP_CRYPTO_HQC_SLOTS > 4
+		#error MP_CRYPTO_HQC_SLOTS is 1 to 4
+	#endif
 
 	#if MP_CRYPTO_HQC_LEVEL == 1
 		#define MP_CRYPTO_HQC_LABEL "HQC-1"
@@ -93,8 +103,18 @@
 	/**
 	 * With MP_CRYPTO_SCA the stored key is two 32-byte Boolean shares of
 	 * seed_kem, then the public encapsulation key. That cache is not
-	 * exported. Unmasked, the key is seed_kem. Masked sizes are 2305,
-	 * 4578 and 7301 bytes.
+	 * exported. Decapsulation recomputes it from the shares and uses the
+	 * recomputed bytes. Unmasked, the key is seed_kem. Masked sizes are
+	 * 2305, 4578 and 7301 bytes. The plain encoding stays 32 bytes.
+	 *
+	 * The in-place refresh of the shares can tear. Persistent storage
+	 * keeps two slots and a sequence counter and calls
+	 * mp_crypto_hqc_decaps_to, publishing the new slot only after YES.
+	 * A torn ek cache is harmless: the next decapsulation recomputes ek.
+	 * A torn share pair is a different seed, which the caller detects by
+	 * not switching to a slot that did not return YES. A per-share
+	 * checksum is not stored. It would grow the masked key, and a failed
+	 * check cannot build the implicit-rejection secret.
 	 */
 	#ifdef MP_CRYPTO_SCA
 		#define MP_CRYPTO_HQC_PRIV (64u + MP_CRYPTO_HQC_PUB)
@@ -109,13 +129,14 @@
 	/** message m, then the salt. Encapsulation draws them in that order. */
 	#define MP_CRYPTO_HQC_COINS (MP_CRYPTO_HQC_MSG + MP_CRYPTO_HQC_SALT)
 	/**
-	 * Static scratch, bytes. Unmasked: four vectors, the cyclic extension,
-	 * two supports, two ciphertext buffers, the SHAKE context, the public
-	 * exponent table, and the rejection buffer (4*omega candidates for y
-	 * and the same again for x). 22938, 44508 or 70026 at HQC-1, HQC-3
-	 * and HQC-5. With MP_CRYPTO_SCA, two more product vectors, the
-	 * Hadamard workspace, both shares of that rejection buffer, and the
-	 * shuffle table: 39196, 72622 or 111870.
+	 * One workspace, bytes. MP_CRYPTO_HQC_SLOTS copies of it. Unmasked:
+	 * four vectors, the cyclic extension, two supports, two ciphertext
+	 * buffers, the SHAKE context and the rejection buffer (4*omega
+	 * candidates for y and the same again for x). 22938, 44508 or 70026
+	 * at HQC-1, HQC-3 and HQC-5. The exponent table is a constant. With
+	 * MP_CRYPTO_SCA, two more product vectors, the Hadamard workspace,
+	 * both shares of that rejection buffer, and the shuffle table:
+	 * 39196, 72622 or 111870.
 	 */
 	#define MP_CRYPTO_HQC_NW ((MP_CRYPTO_HQC_N + 63u) / 64u)
 	#define MP_CRYPTO_HQC_SCRATCH_PLAIN ((4u * MP_CRYPTO_HQC_NW * 8u) + ((MP_CRYPTO_HQC_NW + 1u) * 8u) + (2u * MP_CRYPTO_HQC_OMEGA_R * 4u) + (2u * MP_CRYPTO_HQC_CT) + 768u + (2u * 4u * MP_CRYPTO_HQC_OMEGA * 3u))
@@ -139,41 +160,57 @@
 	 * Every buffer has a size. An input (pub, priv, ct) must be exactly
 	 * MP_CRYPTO_HQC_PUB, _PRIV or _CT bytes, an output at least that many;
 	 * otherwise nothing is written and the call returns FALSE, 0 or NO.
+	 * A buffer the call writes must be disjoint from every buffer it
+	 * reads. Two read-only inputs may overlap. Overlap returns the
+	 * failure value and writes nothing.
 	 */
 	/**
 	 * Key pair from seed_kem, MP_CRYPTO_HQC_SEED bytes. The public key is
 	 * seed_ek || s. The private key is seed_kem. Invalid arguments,
 	 * exhaustion of the fixed sampling budget or unavailable masks return
-	 * FALSE without writing either key. With MP_CRYPTO_SCA the stored
-	 * private key is two 32-byte shares of seed_kem followed by the public
-	 * key. Export returns the 32-byte seed_kem.
+	 * FALSE without writing either key. seed, priv and pub must be
+	 * pairwise disjoint: the unmasked path writes pub before it copies
+	 * the seed into priv. With MP_CRYPTO_SCA the stored private key is
+	 * two 32-byte shares of seed_kem followed by the public key. Export
+	 * returns the 32-byte seed_kem.
 	 */
 	mp_ret_t mp_crypto_hqc_keypair(const void *seed, unsigned int seedlen, void *priv, unsigned int privsize, void *pub, unsigned int pubsize);
 	/**
 	 * Encapsulation. coins is the message (MP_CRYPTO_HQC_MSG bytes) then
 	 * the 16-byte salt. Returns the ciphertext length, or 0. The shared
-	 * secret is the first 32 bytes of G.
+	 * secret is the first 32 bytes of G. pub and coins are read-only and
+	 * may overlap. Each must be disjoint from ss and from ct, and ss must
+	 * be disjoint from ct. coins is copied into the salt field of ct.
 	 */
 	unsigned int mp_crypto_hqc_encaps(const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/**
 	 * Encapsulation that draws its own coins: the message, then the salt,
 	 * one draw of MP_CRYPTO_HQC_COINS bytes, wiped after the call. Returns
 	 * the ciphertext length, or 0 when a draw fails or a length is wrong.
+	 * pub, ss and ct must be pairwise disjoint.
 	 */
 	unsigned int mp_crypto_hqc_encaps_rng(const void *pub, unsigned int publen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/**
 	 * YES when ctlen is the ciphertext length. A rejected ciphertext still
 	 * writes a shared secret, the output of J. Exhaustion while regenerating
 	 * a support also selects J, without changing the return status.
-	 * With MP_CRYPTO_SCA, priv is in the masked layout. NO, and ss is left
-	 * untouched, on invalid arguments or when the mask generator fails.
+	 * With MP_CRYPTO_SCA, priv is in the masked layout and is written:
+	 * the shares are refreshed, and the ek cache is replaced when it
+	 * differs from the public key recomputed from those shares. H and the
+	 * re-encryption use the recomputed key, so a corrupted cache does not
+	 * change the shared secret of an honest ciphertext. priv, ct and ss
+	 * must be pairwise disjoint. NO, and ss is left untouched, on invalid
+	 * arguments, overlap, or when the mask generator fails.
 	 */
 	mp_bool_t mp_crypto_hqc_decaps(void *priv, unsigned int privlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	/**
 	 * As mp_crypto_hqc_decaps(), but priv is only read and the key is
 	 * written to priv_out (an unchanged copy without MP_CRYPTO_SCA).
-	 * The used ranges of priv, priv_out and ss must be pairwise disjoint.
-	 * Overlap returns NO and neither output is written.
+	 * With MP_CRYPTO_SCA, priv_out receives refreshed shares and the
+	 * recomputed ek. The used ranges of priv, priv_out and ss must be
+	 * pairwise disjoint. Overlap returns NO and neither output is written.
+	 * This is the call persistent storage uses: two slots, switch only
+	 * after YES.
 	 */
 	mp_bool_t mp_crypto_hqc_decaps_to(void *priv, unsigned int privlen, void *priv_out, unsigned int privoutsize, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 #ifdef MP_CRYPTO_SCA
@@ -181,15 +218,19 @@
 	 * Standard private key (MP_CRYPTO_HQC_PRIV_PLAIN bytes) into the masked
 	 * layout. FALSE, and priv untouched, when an argument is invalid, the
 	 * fixed sampling budget is exhausted or the mask generator has no entropy.
+	 * plain and priv may be the same pointer. The 32-byte seed is copied
+	 * aside before priv is written. Any other overlap returns FALSE.
 	 */
 	mp_ret_t mp_crypto_hqc_priv_import(void *priv, unsigned int privsize, const void *plain, unsigned int plainlen);
 	/**
 	 * Masked private key back to the standard encoding. FALSE when a length
-	 * is wrong.
+	 * is wrong or priv overlaps plain. Both shares are read while this
+	 * caller holds a workspace.
 	 */
 	mp_ret_t mp_crypto_hqc_priv_export(const void *priv, unsigned int privlen, void *plain, unsigned int plainsize);
 #endif
-	/** Prints once and returns NO when this series has no HQC accelerator. */
+	/** Prints once and returns NO when this series has no HQC accelerator.
+	 * ct must be non-NULL and ctlen must be MP_CRYPTO_HQC_CT. */
 	mp_bool_t mp_crypto_hqc_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss, unsigned int sssize);
 	#ifdef MP_ARCH_HQC
 		mp_bool_t mp_arch_hqc_decaps_fuse(const mp_crypto_fuse_t *fuse, const void *wrapped, unsigned int wrappedlen, const void *ct, unsigned int ctlen, uint8_t *ss);

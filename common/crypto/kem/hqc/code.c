@@ -5,8 +5,8 @@ static uint8_t _gf_mul(uint8_t a, uint8_t b) {
 	int i;
 
 	for(i = 0; i < 8; i++) {
-		uint8_t m = (uint8_t)-(b & 1u);
-		uint8_t hi = (uint8_t)-(a >> 7);
+		uint8_t m = (uint8_t)mp_ct_mask(b & 1u);
+		uint8_t hi = (uint8_t)mp_ct_mask(a >> 7);
 
 		p ^= (uint8_t)(a & m);
 		a = (uint8_t)((a << 1) ^ (0x1bu & hi));
@@ -36,16 +36,25 @@ static uint8_t _gf_inv(uint8_t a) {
 	return(inv);
 }
 
-static void _gf_table(void) {
-	int i;
-
-	if(_exp_ready)
-		return;
-	_exp[0] = 1;
-	for(i = 1; i < 255; i++)
-		_exp[i] = _gf_mul(_exp[i - 1], 3);
-	_exp_ready = 1;
-}
+/* Powers of 3 in GF(2^8). Public exponents only. */
+static const uint8_t _exp[255] = {
+	1, 3, 5, 15, 17, 51, 85, 255, 26, 46, 114, 150, 161, 248, 19, 53,
+	95, 225, 56, 72, 216, 115, 149, 164, 247, 2, 6, 10, 30, 34, 102, 170,
+	229, 52, 92, 228, 55, 89, 235, 38, 106, 190, 217, 112, 144, 171, 230, 49,
+	83, 245, 4, 12, 20, 60, 68, 204, 79, 209, 104, 184, 211, 110, 178, 205,
+	76, 212, 103, 169, 224, 59, 77, 215, 98, 166, 241, 8, 24, 40, 120, 136,
+	131, 158, 185, 208, 107, 189, 220, 127, 129, 152, 179, 206, 73, 219, 118, 154,
+	181, 196, 87, 249, 16, 48, 80, 240, 11, 29, 39, 105, 187, 214, 97, 163,
+	254, 25, 43, 125, 135, 146, 173, 236, 47, 113, 147, 174, 233, 32, 96, 160,
+	251, 22, 58, 78, 210, 109, 183, 194, 93, 231, 50, 86, 250, 21, 63, 65,
+	195, 94, 226, 61, 71, 201, 64, 192, 91, 237, 44, 116, 156, 191, 218, 117,
+	159, 186, 213, 100, 172, 239, 42, 126, 130, 157, 188, 223, 122, 142, 137, 128,
+	155, 182, 193, 88, 232, 35, 101, 175, 234, 37, 111, 177, 200, 67, 197, 84,
+	252, 31, 33, 99, 165, 244, 7, 9, 27, 45, 119, 153, 176, 203, 70, 202,
+	69, 207, 74, 222, 121, 139, 134, 145, 168, 227, 62, 66, 198, 81, 243, 14,
+	18, 54, 90, 238, 41, 123, 141, 140, 143, 138, 133, 148, 167, 242, 13, 23,
+	57, 75, 221, 124, 132, 151, 162, 253, 28, 36, 108, 180, 199, 82, 246
+};
 
 static uint8_t _gf_horner(const uint16_t *poly, unsigned deg, uint8_t x) {
 	uint8_t y = 0;
@@ -72,18 +81,22 @@ static void _rs_encode(uint8_t *cdw, const uint8_t *msg) {
 
 /** 0xffff when a <= b. a and b are public loop counters. */
 static uint16_t _mask_le(unsigned a, unsigned b) {
-	return((uint16_t)-((uint16_t)((uint16_t)a - (uint16_t)b - 1u) >> 15));
+	uint32_t bit = ((uint16_t)((uint16_t)a - (uint16_t)b - 1u) >> 15) & 1u;
+
+	return((uint16_t)mp_ct_mask(bit));
 }
 
 static uint16_t _mask_nz(uint16_t d) {
-	return((uint16_t)-((uint16_t)((uint16_t)-d >> 15)));
+	uint32_t bit = ((uint16_t)((uint16_t)-d >> 15)) & 1u;
+
+	return((uint16_t)mp_ct_mask(bit));
 }
 
 static uint8_t _is_zero(uint8_t x) {
 	uint16_t t = x;
 
 	t |= (uint16_t)-t;
-	return((uint8_t)(((t >> 8) ^ 1u) & 1u));
+	return((uint8_t)mp_ct_barrier(((t >> 8) ^ 1u) & 1u));
 }
 
 static void _rs_syndrome(uint16_t *S, const uint8_t *c) {
@@ -116,7 +129,7 @@ static void _rs_elp(uint16_t *sigma, const uint16_t *S) {
 		uint16_t deg_X = (uint16_t)((uint16_t)mu - pp);
 		uint16_t deg_Xsp = (uint16_t)(deg_X + deg_p);
 		uint16_t mask1 = _mask_nz(d);
-		uint16_t mask2 = (uint16_t)-((uint16_t)(deg - deg_Xsp) >> 15);
+		uint16_t mask2 = (uint16_t)mp_ct_mask((uint32_t)((uint16_t)(deg - deg_Xsp) >> 15));
 		uint16_t mask12 = (uint16_t)(mask1 & mask2);
 
 		memcpy(copy, sig, sizeof(sig));
@@ -222,7 +235,6 @@ static void _rs_decode(uint8_t *msg, uint8_t *cdw) {
 	uint8_t err[32];
 	unsigned i;
 
-	_gf_table();
 	memset(S, 0, sizeof(S));
 	memset(sigma, 0, sizeof(sigma));
 	_rs_syndrome(S, cdw);
@@ -241,19 +253,19 @@ static void _rs_decode(uint8_t *msg, uint8_t *cdw) {
 }
 
 static void _rm_word(uint32_t w[4], uint8_t message) {
-	uint32_t first = (uint32_t)-((message >> 7) & 1u);
+	uint32_t first = mp_ct_mask((message >> 7) & 1u);
 
-	first ^= (uint32_t)-((message >> 0) & 1u) & 0x55555555u;
-	first ^= (uint32_t)-((message >> 1) & 1u) & 0x33333333u;
-	first ^= (uint32_t)-((message >> 2) & 1u) & 0x0f0f0f0fu;
-	first ^= (uint32_t)-((message >> 3) & 1u) & 0xff00ff00u;
-	first ^= (uint32_t)-((message >> 4) & 1u) & 0xffff0000u;
+	first ^= mp_ct_mask((message >> 0) & 1u) & 0x55555555u;
+	first ^= mp_ct_mask((message >> 1) & 1u) & 0x33333333u;
+	first ^= mp_ct_mask((message >> 2) & 1u) & 0x0f0f0f0fu;
+	first ^= mp_ct_mask((message >> 3) & 1u) & 0xff00ff00u;
+	first ^= mp_ct_mask((message >> 4) & 1u) & 0xffff0000u;
 	w[0] = first;
-	first ^= (uint32_t)-((message >> 5) & 1u);
+	first ^= mp_ct_mask((message >> 5) & 1u);
 	w[1] = first;
-	first ^= (uint32_t)-((message >> 6) & 1u);
+	first ^= mp_ct_mask((message >> 6) & 1u);
 	w[3] = first;
-	first ^= (uint32_t)-((message >> 5) & 1u);
+	first ^= mp_ct_mask((message >> 5) & 1u);
 	w[2] = first;
 }
 
@@ -278,9 +290,9 @@ static uint8_t _peaks(const uint16_t *transform) {
 
 	for(i = 0; i < 128u; i++) {
 		uint16_t t = transform[i];
-		uint16_t sign = (uint16_t)-(t >> 15);
+		uint16_t sign = (uint16_t)mp_ct_mask((uint32_t)(t >> 15));
 		uint16_t abs = (uint16_t)(t ^ (sign & (t ^ (uint16_t)-t)));
-		uint16_t mask = (uint16_t)-((uint16_t)(peak_abs - abs) >> 15);
+		uint16_t mask = (uint16_t)mp_ct_mask((uint32_t)((uint16_t)(peak_abs - abs) >> 15));
 
 		peak ^= (uint16_t)(mask & (peak ^ t));
 		pos ^= (uint16_t)(mask & (pos ^ (uint16_t)i));
@@ -289,7 +301,7 @@ static uint8_t _peaks(const uint16_t *transform) {
 	{
 		uint16_t gt = (uint16_t)(1u ^ ((uint16_t)(peak - 1u) >> 15));
 
-		pos = (uint16_t)(pos | (128u & (uint16_t)-gt));
+		pos = (uint16_t)(pos | (128u & (uint16_t)mp_ct_mask(gt)));
 	}
 	return((uint8_t)pos);
 }

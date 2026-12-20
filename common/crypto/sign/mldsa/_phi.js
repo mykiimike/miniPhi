@@ -1,10 +1,10 @@
 export const phi = {
 	kind: "module",
-	name: "MLDSA",
+	name: "CRYPTO_SIGN_MLDSA",
 	label: "ML-DSA",
 	group: ["crypto", "sign"],
 	pqc: true,
-	description: "Module-Lattice-Based Digital Signature Standard (FIPS 204), ML-DSA-44 / 65 / 87. The security level (2, 3 or 5) is a build setting: MP_CRYPTO_MLDSA_LEVEL picks ML-DSA-44 (level 2), ML-DSA-65 (level 3) or ML-DSA-87 (level 5). Signing uses Montgomery reduction modulo q and branch-free Power2Round, Decompose and norm checks, so those steps do not branch on a secret coefficient. The rejection decision is public. ExpandA, the zeta table and SampleInBall follow public data and may take variable time. Whether the compiled code keeps that shape depends on the target. mp_crypto_mldsa_sign() is hedged (FIPS 204 rnd from the RNG) unless the build has no RNG module or MP_CRYPTO_MLDSA_DETERMINISTIC is set, in which case rnd is 0; mp_crypto_mldsa_sign_rnd() takes rnd explicitly. mp_crypto_mldsa_sign_to() signs without writing the input key. Needs SHAKE-128 and SHAKE-256 (the SHAKE module) and the constant-time helpers. One operation at a time; the page only verifies a stored signature. mp_crypto_mldsa_sign_fuse() is the fuse path, role MP_CRYPTO_FUSE_MLDSA: a series accelerator supplies mp_arch_mldsa_sign_fuse(), and the wrapped blob is that arch's. With MP_CRYPTO_SCA the stored secret key is masked. rho and tr stay in the clear. K is two Boolean shares. s1, s2 and t0 are two arithmetic shares modulo q, three little-endian bytes each, because q is below 2^24. MP_CRYPTO_MLDSA_SK_SIZE stays the FIPS 204 length (2560, 4032 or 4896). MP_CRYPTO_MLDSA_PRIV is that length without MP_CRYPTO_SCA, and 18592, 26272 or 35488 bytes with it. mp_crypto_mldsa_priv_import() and mp_crypto_mldsa_priv_export() convert. Key generation and signing run on shares. Missing mask entropy returns failure and writes nothing. A successful signature refreshes the shares and writes them back once; sign_to writes that copy into a second buffer. An exported key, and a masked signature with the same rnd, match the unmasked bytes. The fuse path is unchanged.",
+	description: "Module-Lattice-Based Digital Signature Standard (FIPS 204), ML-DSA-44 / 65 / 87. The security level (2, 3 or 5) is a build setting: MP_CRYPTO_MLDSA_LEVEL picks ML-DSA-44 (level 2), ML-DSA-65 (level 3) or ML-DSA-87 (level 5). Signing uses Montgomery reduction modulo q and branch-free Power2Round, Decompose and norm checks, so those steps do not branch on a secret coefficient. The rejection decision is public. ExpandA, the zeta table and SampleInBall follow public data and may take variable time. Whether the compiled code keeps that shape depends on the target. mp_crypto_mldsa_sign() is hedged (FIPS 204 rnd from the RNG) unless the build has no RNG module or MP_CRYPTO_MLDSA_DETERMINISTIC is set, in which case rnd is 0; mp_crypto_mldsa_sign_rnd() takes rnd explicitly. mp_crypto_mldsa_sign_to() signs without writing the input key. Needs SHAKE-128 and SHAKE-256 (the SHAKE module) and the constant-time helpers. MP_CRYPTO_MLDSA_SLOTS workspaces run at once on different cores; a caller waits for a free one. The page only verifies a stored signature. mp_crypto_mldsa_sign_fuse() is the fuse path, role MP_CRYPTO_FUSE_MLDSA: a series accelerator supplies mp_arch_mldsa_sign_fuse(), and the wrapped blob is that arch's. With MP_CRYPTO_SCA the stored secret key is masked. rho and tr stay in the clear. K is two Boolean shares. s1, s2 and t0 are two arithmetic shares modulo q, three little-endian bytes each, because q is below 2^24. MP_CRYPTO_MLDSA_SK_SIZE stays the FIPS 204 length (2560, 4032 or 4896). MP_CRYPTO_MLDSA_PRIV is that length without MP_CRYPTO_SCA, and 18592, 26272 or 35488 bytes with it. mp_crypto_mldsa_priv_import() and mp_crypto_mldsa_priv_export() convert. Key generation and signing run on shares. Missing mask entropy returns failure and writes nothing. A successful signature refreshes the shares and writes them back once; sign_to writes that copy into a second buffer. An exported key, and a masked signature with the same rnd, match the unmasked bytes. The fuse path is unchanged.",
 	specs: {
 		standard: ["FIPS 204", "ECCG ACM v2"],
 		security: "128 / 192 / 256 bit",
@@ -16,7 +16,7 @@ export const phi = {
 		note: "First-order Boolean and arithmetic shares. The stored key is rho || K0 || K1 || tr || s1_0 || s1_1 || s2_0 || s2_1 || t0_0 || t0_1. K0 XOR K1 is K. Each polynomial share is 3 bytes per coefficient in [0, q). Key generation splits xi into Boolean shares and hashes it with masked SHAKE-256. rho is opened (it is public). rho' and K stay shares. ExpandS runs on masked SHAKE-256. The eta sampler opens only its accept bit: for eta 2 a reject means the nibble was 15, for eta 4 that it was in 9..15. The coefficient stays shared. t = A*s1 + s2 is computed share by share in the NTT domain. Power2Round opens t1 into the public key and keeps t0 as shares. tr = H(pk) is public. Import splits a FIPS 204 key; it does not open it. Export recombines (add mod q, XOR of K) and declassifies before the FIPS packer, so the exported bytes are in the clear. That is the point of export. Signing copies the key into scratch, refreshes every share, and writes the scratch back once on success. sign_to writes that copy to a second buffer and leaves the input key unchanged. y comes from a masked SHAKE-256 of K||rnd||mu (rnd and mu are not long-term secrets) and ExpandMask, bits converted with b2a_q. c*s1, c*s2, c*t0, w = A*y and z = y + c*s1 stay on shares; the NTT is share by share because it is linear and A and c are public. HighBits is a2b_q plus masked arithmetic and stays on Boolean shares. w1Encode(w1) is absorbed, still shared, into a masked SHAKE-256 together with mu (public). c~ is opened only after the squeeze. It is in the signature when the iteration is accepted. A rejected iteration reveals c~ as well: it is a hash, and w1 itself is not opened (Azouaoui et al., CHES 2023; Migliore et al., ACNS 2019, opened w1 before this hash). MakeHint compares HighBits on Boolean shares and does not open the bit. The hint weight is an arithmetic sum of those bits and is compared with omega by a masked subtraction; that bit is OR'd with the ||c t0|| decision and only the combined bit is opened. Hint bits are opened only when the iteration is accepted, because the signature carries them. The r0 check and the norm checks open only the decision bit. z is opened only when the signature is accepted. With MP_CRYPTO_SCA_SHUFFLE (default 1) the coefficient loops of HighBits, the z norm, LowBits, MakeHint and Power2Round run in an order drawn from the mask RNG. The signature bytes do not change. b2a_q opens one uniform value independent of the secret. Same rnd, same signature as the unmasked path. No mask entropy: keygen, import, export and sign return failure and write nothing. The message, the hedged rnd, mu, ExpandA, the accepted signature and the fuse path stay in the clear. The fuse path is the accelerator's, unchanged. Level 2 static data, measured with size on one gcc -O2 host translation unit of this file plus SHAKE, the constant-time helpers and the lock, is 230564 bytes with MP_CRYPTO_SCA and 175236 without it. The same measurement at level 5 with MP_CRYPTO_SCA is 499876 bytes, which is the RAM setting maximum.",
 	},
 	define: "SUPPORT_COMMON_CRYPTO_SIGN_MLDSA",
-	requires: ["SHAKE", "LOCK", "CT", "MASK"],
+	requires: ["CRYPTO_HASH_SHAKE", "CRYPTO_LOCK", "CRYPTO_CT", "CRYPTO_MASK"],
 	sources: ["mldsa.c"],
 	headers: ["mldsa.h"],
 	headerDir: "crypto",
@@ -36,6 +36,15 @@ export const phi = {
 			default: false,
 		},
 		{
+			name: "MP_CRYPTO_MLDSA_SLOTS",
+			label: "workspaces",
+			description: "workspaces: operations on different cores at once; a caller never fails for lack of one, it waits",
+			type: "number",
+			default: 1,
+			min: 1,
+			max: 4,
+		},
+		{
 			name: "MP_CRYPTO_MLDSA_RAM",
 			label: "RAM",
 			type: "number",
@@ -46,7 +55,7 @@ export const phi = {
 			ram: true,
 		},
 	],
-	tests: ["test/l2.c", "test/l3.c", "test/l5.c"],
+	tests: ["test/l2.c", "test/l3.c", "test/l5.c", "test/smp.c"],
 	tvla: ["test/tvla.c"],
 	/* verify handles the public key, the message and the signature only */
 	ctlint: { exempt: ["_mldsa_verify_locked"] },

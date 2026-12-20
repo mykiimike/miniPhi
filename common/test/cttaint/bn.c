@@ -9,15 +9,14 @@
 #define SUPPORT_COMMON_CRYPTO_LOCK
 #define SUPPORT_COMMON_CRYPTO_CT
 #define SUPPORT_COMMON_CRYPTO_BN
+#define MP_CRYPTO_BN_TEST
 #include <mp.h>
 #include <crypto/lock.h>
 #include <crypto/bn.h>
 #include "harness.h"
 
 #include "../../crypto/lock/lock.c"
-#define _wide _bn_wide
 #include "../../crypto/bn/bn.c"
-#undef _wide
 
 static void fill(uint32_t *a, int n, uint32_t v) {
 	int i;
@@ -28,7 +27,10 @@ static void fill(uint32_t *a, int n, uint32_t v) {
 
 int main(void) {
 	uint32_t a[8], b[8], m[8], one[8], prod[16], rem[8], exp[8];
+	mp_crypto_lock_t key;
 	int n = 8;
+
+	key = mp_crypto_bn_enter();
 
 	fill(a, n, 0x11111111u);
 	fill(b, n, 0xA5A5A5A5u);
@@ -68,5 +70,10 @@ int main(void) {
 	ct_poison(b, sizeof(b));
 	mp_crypto_bn_gcd(rem, a, b, n);
 	ct_use(rem, sizeof(rem));
+	mp_crypto_bn_leave(key);
+	if(mp_crypto_bn_noslot) {
+		fprintf(stderr, "bn: %u calls without a slot\n", mp_crypto_bn_noslot);
+		return(1);
+	}
 	return(0);
 }

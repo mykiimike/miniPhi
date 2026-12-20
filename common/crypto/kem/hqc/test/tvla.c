@@ -121,7 +121,6 @@ static int _fixture(void) {
 	uint16_t sigma[_T + 1u];
 	unsigned i, n;
 
-	_gf_table();
 	for(i = 0; i < _K; i++)
 		msg[i] = (uint8_t)(0x11u + i);
 	for(n = 0; n < 8u; n++) {

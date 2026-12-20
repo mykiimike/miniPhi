@@ -88,6 +88,14 @@
 		#error MP_CRYPTO_FRODO_LEVEL must be 640, 976 or 1344
 	#endif
 
+	/** Workspaces: operations on different cores at once. A caller waits. */
+	#ifndef MP_CRYPTO_FRODO_SLOTS
+		#define MP_CRYPTO_FRODO_SLOTS 1
+	#endif
+	#if (MP_CRYPTO_FRODO_SLOTS < 1) || (MP_CRYPTO_FRODO_SLOTS > 4)
+		#error MP_CRYPTO_FRODO_SLOTS must be from 1 to 4
+	#endif
+
 	#define MP_CRYPTO_FRODO_NBAR 8
 	/** seedA, and the z input that SHAKE expands into seedA */
 	#define MP_CRYPTO_FRODO_SEED_A 16
@@ -137,7 +145,8 @@
 	 * masked figure is an unsigned long; each buffer on its own still fits.
 	 * MP_CRYPTO_SCA_SHUFFLE keeps its permutations in the four-row buffer
 	 * (one row of A, the row order, the column order) or on the stack for
-	 * a 64-coefficient pass, so this figure does not grow.
+	 * a 64-coefficient pass, so this figure does not grow. The figure is
+	 * one workspace. The module keeps MP_CRYPTO_FRODO_SLOTS of them.
 	 */
 	#ifdef MP_CRYPTO_SCA
 		#define MP_CRYPTO_FRODO_SCRATCH ((32ul * MP_CRYPTO_FRODO_N) + (32ul * MP_CRYPTO_FRODO_N) + (8ul * MP_CRYPTO_FRODO_N) + (2ul * MP_CRYPTO_FRODO_N * MP_CRYPTO_FRODO_NBAR) + 256ul)
@@ -172,7 +181,7 @@
 	 */
 	unsigned int mp_crypto_frodo_encaps(const void *pub, unsigned int publen, const void *coins, unsigned int coinslen, uint8_t *ss, unsigned int sssize, uint8_t *ct, unsigned int ctsize);
 	/**
-	 * Encapsulation that draws the coins. Same lengths, same lock, same
+	 * Encapsulation that draws the coins. Same lengths, same workspace, same
 	 * results as mp_crypto_frodo_encaps. Returns the ciphertext length, or
 	 * 0 when a length is wrong or the draw fails; ss and ct are not written
 	 * then. With MP_CRYPTO_SCA and MP_CRYPTO_SCA_ENCAPS, mu is two shares

@@ -57,8 +57,8 @@ void test_printk(const char *fmt, ...) {
 	va_end(ap);
 }
 
-#include "../../../../task/task.c"
-#include "../../../../task/sched/preempt.c"
+#include <system/task/task.c>
+#include <system/task/sched/preempt.c>
 #include "../../../ct/ct.c"
 #include "../../../hash/sha256/sha256.c"
 #include "../../../lock/lock.c"
@@ -91,7 +91,9 @@ static void _rnd(void *out, size_t len) {
 static void _op(int fixed, void *ctx) {
 	uint8_t seed[32], I[16], out[32], raw[8];
 	uint32_t q;
-	unsigned int i;
+	unsigned int i, slot;
+	mp_crypto_lock_t key;
+	struct _lms_ws *ws;
 
 	(void)ctx;
 	if(fixed)
@@ -102,10 +104,13 @@ static void _op(int fixed, void *ctx) {
 	_rnd(raw, sizeof(raw));
 	q = (uint32_t)raw[0] | ((uint32_t)raw[1] << 8) | ((uint32_t)raw[2] << 16) | ((uint32_t)raw[3] << 24);
 	i = raw[4];
-	if(_sca_begin(I, seed) == TRUE) {
-		_lmots_x(out, I, q, i, seed);
-		_sca_end();
+	key = mp_crypto_pool_take(&_lms_pool, &slot);
+	ws = &_lms_ws[slot];
+	if(_sca_begin(ws, I, seed) == TRUE) {
+		_lmots_x(ws, out, I, q, i, seed);
+		_sca_end(ws);
 	}
+	mp_crypto_pool_give(&_lms_pool, slot, key);
 	mp_crypto_wipe(seed, sizeof(seed));
 	mp_crypto_wipe(out, sizeof(out));
 }

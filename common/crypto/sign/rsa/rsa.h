@@ -69,6 +69,11 @@
 	#define MP_CRYPTO_RSA_OFF_DQ (MP_CRYPTO_RSA_OFF_DP + MP_CRYPTO_RSA_PRIME)
 	#define MP_CRYPTO_RSA_OFF_QINV (MP_CRYPTO_RSA_OFF_DQ + MP_CRYPTO_RSA_PRIME)
 
+	/** Workspaces so operations on different cores run at once. A caller never fails for lack of one; it waits. */
+	#ifndef MP_CRYPTO_RSA_SLOTS
+		#define MP_CRYPTO_RSA_SLOTS 1
+	#endif
+
 	/** @} */
 
 	/**

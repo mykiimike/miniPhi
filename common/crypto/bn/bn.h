@@ -23,6 +23,7 @@
 	#define _HAVE_MP_COMMON_BN_H
 
 	#include <stdint.h>
+	#include <crypto/lock.h>
 
 	/**
 	 * @defgroup mpCommonBn
@@ -31,12 +32,12 @@
 
 	/**
 	 * Words of 32 bits. With RSA this is the modulus width (MP_CRYPTO_RSA_BITS / 32).
-	 * Without it, 16 words covers a 512-bit scalar.
+	 * Without it, 17 words cover a 521-bit field element or scalar.
 	 */
 	#ifdef MP_CRYPTO_RSA_BITS
 		#define MP_CRYPTO_BN_MAX (MP_CRYPTO_RSA_BITS / 32)
 	#else
-		#define MP_CRYPTO_BN_MAX 16
+		#define MP_CRYPTO_BN_MAX 17
 	#endif
 	/** Miller-Rabin is only asked of an RSA prime, half a modulus */
 	#if MP_CRYPTO_BN_MAX > 32
@@ -44,14 +45,29 @@
 	#else
 		#define MP_CRYPTO_BN_PRIME_MAX MP_CRYPTO_BN_MAX
 	#endif
+	/** Scratch copies: that many callers on different cores at once. */
+	#ifndef MP_CRYPTO_BN_SLOTS
+		#define MP_CRYPTO_BN_SLOTS 1
+	#endif
 
 	/** @} */
 
 	/**
+	 * Holds one scratch for this caller until the matching leave. Every
+	 * call below runs between the two. Recursive. Never refuses: with
+	 * every copy held on other cores it waits. Taken after the caller's
+	 * own pool and before the RNG. An interrupt must not enter.
+	 * A call that needs scratch outside enter is refused: it zeroes its
+	 * result and returns FALSE, NO or 0, and prints once.
+	 */
+	mp_crypto_lock_t mp_crypto_bn_enter(void);
+	void mp_crypto_bn_leave(mp_crypto_lock_t key);
+
+	/**
 	 * Little-endian words: w[0] is the least significant.
 	 * n is the word count, at most MP_CRYPTO_BN_MAX. A result may not overlap its inputs
-	 * unless the call says so. The module keeps one scratch. Every call runs under
-	 * mp_crypto_lock(); these functions do not take it. An interrupt must not enter.
+	 * unless the call says so. Every call runs between mp_crypto_bn_enter() and
+	 * mp_crypto_bn_leave(); these functions do not take it. An interrupt must not enter.
 	 */
 
 	void mp_crypto_bn_zero(uint32_t *a, int n);

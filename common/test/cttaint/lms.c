@@ -25,8 +25,8 @@
 #include <crypto/lms.h>
 #include "harness.h"
 
-#include "../../task/task.c"
-#include "../../task/sched/preempt.c"
+#include <system/task/task.c>
+#include <system/task/sched/preempt.c>
 #define _sha256_k _phi_sha256_k
 #define _sha256_iv _phi_sha256_iv
 #define _sha256_block _phi_sha256_block

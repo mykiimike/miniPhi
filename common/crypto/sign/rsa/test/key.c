@@ -198,17 +198,23 @@ static int check_div(const uint32_t *a, int n, uint32_t m) {
 	uint32_t alias[MP_CRYPTO_BN_MAX * 2];
 	uint32_t got;
 	uint32_t expect;
+	mp_crypto_lock_t bn;
+	int rc = 0;
 
 	expect = ref_div(refq, a, n, m);
+	bn = mp_crypto_bn_enter();
 	got = mp_crypto_bn_div_u32(q, a, n, m);
 	if(got != expect || !words_eq(q, refq, n))
-		return(fail("div"));
-	if(mp_crypto_bn_mod_u32(a, n, m) != expect)
-		return(fail("mod"));
-	memcpy(alias, a, (unsigned)n * sizeof(uint32_t));
-	if(mp_crypto_bn_div_u32(alias, alias, n, m) != expect || !words_eq(alias, refq, n))
-		return(fail("div alias"));
-	return(0);
+		rc = fail("div");
+	else if(mp_crypto_bn_mod_u32(a, n, m) != expect)
+		rc = fail("mod");
+	else {
+		memcpy(alias, a, (unsigned)n * sizeof(uint32_t));
+		if(mp_crypto_bn_div_u32(alias, alias, n, m) != expect || !words_eq(alias, refq, n))
+			rc = fail("div alias");
+	}
+	mp_crypto_bn_leave(bn);
+	return(rc);
 }
 
 static void mul_word(uint32_t *r, const uint32_t *a, int n, uint32_t m) {
@@ -412,30 +418,38 @@ static int test_div(void) {
 		if(check_div(a, n, m))
 			return(1);
 	}
-	for(w = 0; w < 4; w++) {
-		int n = widths[w];
+	{
+		mp_crypto_lock_t bn = mp_crypto_bn_enter();
+		int rc = 0;
 
-		for(i = 0; i < n; i++)
-			q[i] = rnd();
-		q[n - 1] = 0xFFFFFFFFu;
-		mul_word(prod, q, n, _E);
-		if(mp_crypto_bn_div_u32(a, prod, n + 1, _E) != 0 || a[n] != 0 || !words_eq(a, q, n))
-			return(fail("exact"));
-		memset(q, 0, (unsigned)n * sizeof(uint32_t));
-		mul_word(prod, q, n, _E);
-		if(mp_crypto_bn_div_u32(a, prod, n + 1, _E) != 0 || a[n] != 0 || !words_eq(a, q, n))
-			return(fail("exact zero"));
+		for(w = 0; w < 4 && !rc; w++) {
+			int n = widths[w];
+
+			for(i = 0; i < n; i++)
+				q[i] = rnd();
+			q[n - 1] = 0xFFFFFFFFu;
+			mul_word(prod, q, n, _E);
+			if(mp_crypto_bn_div_u32(a, prod, n + 1, _E) != 0 || a[n] != 0 || !words_eq(a, q, n))
+				rc = fail("exact");
+			memset(q, 0, (unsigned)n * sizeof(uint32_t));
+			mul_word(prod, q, n, _E);
+			if(!rc && (mp_crypto_bn_div_u32(a, prod, n + 1, _E) != 0 || a[n] != 0 || !words_eq(a, q, n)))
+				rc = fail("exact zero");
+		}
+		a[0] = 3;
+		a[1] = 4;
+		if(!rc && (mp_crypto_bn_div_u32(a, a, 2, 0) != 0 || a[0] != 0 || a[1] != 0))
+			rc = fail("div 0");
+		if(!rc && mp_crypto_bn_mod_u32(a, 2, 0) != 0)
+			rc = fail("mod 0");
+		if(!rc && (mp_crypto_bn_div_u32(&guard, &guard, 0, 3) != 0 || guard != 0xA5A5A5A5u))
+			rc = fail("div n0");
+		if(!rc && (mp_crypto_bn_div_u32(&guard, &guard, MP_CRYPTO_BN_MAX * 2 + 1, 3) != 0 || guard != 0xA5A5A5A5u))
+			rc = fail("div wide");
+		mp_crypto_bn_leave(bn);
+		if(rc)
+			return(rc);
 	}
-	a[0] = 3;
-	a[1] = 4;
-	if(mp_crypto_bn_div_u32(a, a, 2, 0) != 0 || a[0] != 0 || a[1] != 0)
-		return(fail("div 0"));
-	if(mp_crypto_bn_mod_u32(a, 2, 0) != 0)
-		return(fail("mod 0"));
-	if(mp_crypto_bn_div_u32(&guard, &guard, 0, 3) != 0 || guard != 0xA5A5A5A5u)
-		return(fail("div n0"));
-	if(mp_crypto_bn_div_u32(&guard, &guard, MP_CRYPTO_BN_MAX * 2 + 1, 3) != 0 || guard != 0xA5A5A5A5u)
-		return(fail("div wide"));
 	return(0);
 }
 
@@ -445,40 +459,51 @@ static int test_d(void) {
 	uint32_t prod[9];
 	uint32_t rem[8];
 	uint32_t one;
+	unsigned int slot;
+	mp_crypto_lock_t pool, bn;
+	struct _rsa_ws *ws;
 	int n, trial, i;
+	int rc = 0;
 
+	pool = mp_crypto_pool_take(&_rsa_pool, &slot);
+	ws = &_rsa_ws[slot];
+	bn = mp_crypto_bn_enter();
 	one = 65538u;
-	if(!_d_from_phi(d, &one, 1) || d[0] != 65537u)
-		return(fail("d of 65538"));
+	if(!_d_from_phi(ws, d, &one, 1) || d[0] != 65537u)
+		rc = fail("d of 65538");
 	one = _E - 1u;
-	if(!_d_from_phi(d, &one, 1) || d[0] != 1u)
-		return(fail("d of e-1"));
+	if(!rc && (!_d_from_phi(ws, d, &one, 1) || d[0] != 1u))
+		rc = fail("d of e-1");
 	one = 0;
-	if(_d_from_phi(d, &one, 1))
-		return(fail("d of 0"));
+	if(!rc && _d_from_phi(ws, d, &one, 1))
+		rc = fail("d of 0");
 	one = _E;
-	if(_d_from_phi(d, &one, 1))
-		return(fail("d of e"));
-	for(n = 1; n <= 8; n *= 2) {
-		for(trial = 0; trial < 8; trial++) {
+	if(!rc && _d_from_phi(ws, d, &one, 1))
+		rc = fail("d of e");
+	for(n = 1; n <= 8 && !rc; n *= 2) {
+		for(trial = 0; trial < 8 && !rc; trial++) {
 			for(i = 0; i < n; i++)
 				phi[i] = rnd();
 			if(n > 1)
 				phi[n - 1] = 0xFFFFFFFFu;
-			if(!_d_from_phi(d, phi, n)) {
+			if(!_d_from_phi(ws, d, phi, n)) {
 				if(mp_crypto_bn_mod_u32(phi, n, _E) != 0)
-					return(fail("d rejected a coprime phi"));
+					rc = fail("d rejected a coprime phi");
 				continue;
 			}
 			if(mp_crypto_bn_mod_u32(phi, n, _E) == 0)
-				return(fail("d accepted a multiple of e"));
-			mul_word(prod, d, n, _E);
-			ref_mod(rem, prod, n + 1, phi, n);
-			if(!is_one(rem, n))
-				return(fail("d*e mod phi"));
+				rc = fail("d accepted a multiple of e");
+			else {
+				mul_word(prod, d, n, _E);
+				ref_mod(rem, prod, n + 1, phi, n);
+				if(!is_one(rem, n))
+					rc = fail("d*e mod phi");
+			}
 		}
 	}
-	return(0);
+	mp_crypto_bn_leave(bn);
+	mp_crypto_pool_give(&_rsa_pool, slot, pool);
+	return(rc);
 }
 
 static mp_crypto_hmac_drbg_t _hook_drbg;
@@ -520,10 +545,15 @@ static int test_key(void) {
 	if(priv[MP_CRYPTO_RSA_OFF_E] != 0x00 || priv[MP_CRYPTO_RSA_OFF_E + 1] != 0x01
 		|| priv[MP_CRYPTO_RSA_OFF_E + 2] != 0x00 || priv[MP_CRYPTO_RSA_OFF_E + 3] != 0x01)
 		return(fail("e bytes"));
-	mp_crypto_bn_from_be(kp, wp, priv + MP_CRYPTO_RSA_OFF_P, MP_CRYPTO_RSA_PRIME);
-	mp_crypto_bn_from_be(kq, wp, priv + MP_CRYPTO_RSA_OFF_Q, MP_CRYPTO_RSA_PRIME);
-	mp_crypto_bn_from_be(kd, wm, priv + MP_CRYPTO_RSA_OFF_D, MP_CRYPTO_RSA_MODULUS);
-	mp_crypto_bn_from_be(kinv, wp, priv + MP_CRYPTO_RSA_OFF_QINV, MP_CRYPTO_RSA_PRIME);
+	{
+		mp_crypto_lock_t bn = mp_crypto_bn_enter();
+
+		mp_crypto_bn_from_be(kp, wp, priv + MP_CRYPTO_RSA_OFF_P, MP_CRYPTO_RSA_PRIME);
+		mp_crypto_bn_from_be(kq, wp, priv + MP_CRYPTO_RSA_OFF_Q, MP_CRYPTO_RSA_PRIME);
+		mp_crypto_bn_from_be(kd, wm, priv + MP_CRYPTO_RSA_OFF_D, MP_CRYPTO_RSA_MODULUS);
+		mp_crypto_bn_from_be(kinv, wp, priv + MP_CRYPTO_RSA_OFF_QINV, MP_CRYPTO_RSA_PRIME);
+		mp_crypto_bn_leave(bn);
+	}
 	if((kp[0] & 1u) == 0 || (kq[0] & 1u) == 0)
 		return(fail("prime parity"));
 	if((kp[0] & 3u) != 3u || (kq[0] & 3u) != 3u)
@@ -567,11 +597,21 @@ static int test_key(void) {
 	else
 		prod[0] -= 1;
 	ref_mod(rem, prod, wm + 1, pm1, wp);
-	if(!mp_crypto_bn_is_zero(rem, wp))
-		return(fail("d*e mod (p-1)"));
-	ref_mod(rem, prod, wm + 1, qm1, wp);
-	if(!mp_crypto_bn_is_zero(rem, wp))
-		return(fail("d*e mod (q-1)"));
+	{
+		mp_crypto_lock_t bn = mp_crypto_bn_enter();
+		int z1 = mp_crypto_bn_is_zero(rem, wp);
+
+		ref_mod(rem, prod, wm + 1, qm1, wp);
+		{
+			int z2 = mp_crypto_bn_is_zero(rem, wp);
+
+			mp_crypto_bn_leave(bn);
+			if(!z1)
+				return(fail("d*e mod (p-1)"));
+			if(!z2)
+				return(fail("d*e mod (q-1)"));
+		}
+	}
 	ref_mul(wide, kinv, kq, wp);
 	ref_mod(rem, wide, wm, kp, wp);
 	if(!is_one(rem, wp))
@@ -668,19 +708,22 @@ static int _hook(uint8_t *dst, unsigned int len) {
 static int test_coprime(void) {
 	static uint32_t a[MP_CRYPTO_RSA_WPRIME];
 	static uint32_t b[MP_CRYPTO_RSA_WPRIME];
+	mp_crypto_lock_t bn;
 	int wp = MP_CRYPTO_RSA_WPRIME;
 	int i;
+	int rc = 0;
 
+	bn = mp_crypto_bn_enter();
 	memset(a, 0, sizeof(a));
 	a[0] = 3;
 	sub1(b, a, wp);
 	if(_pm1_mod_e(a) != 2 || _pm1_mod_e(a) != mp_crypto_bn_mod_u32(b, wp, _E) || !_gcd_e(a))
-		return(fail("coprime 3"));
+		rc = fail("coprime 3");
 	a[0] = _E + 1u;
 	sub1(b, a, wp);
-	if(_pm1_mod_e(a) != 0 || _gcd_e(a) || _pm1_mod_e(a) != mp_crypto_bn_mod_u32(b, wp, _E))
-		return(fail("coprime e+1"));
-	for(i = 0; i < 32; i++) {
+	if(!rc && (_pm1_mod_e(a) != 0 || _gcd_e(a) || _pm1_mod_e(a) != mp_crypto_bn_mod_u32(b, wp, _E)))
+		rc = fail("coprime e+1");
+	for(i = 0; i < 32 && !rc; i++) {
 		int w;
 
 		for(w = 0; w < wp; w++)
@@ -688,11 +731,12 @@ static int test_coprime(void) {
 		a[0] |= 1u;
 		sub1(b, a, wp);
 		if(_pm1_mod_e(a) != mp_crypto_bn_mod_u32(b, wp, _E))
-			return(fail("coprime fold"));
-		if((_pm1_mod_e(a) != 0) != _gcd_e(a))
-			return(fail("coprime bit"));
+			rc = fail("coprime fold");
+		else if((_pm1_mod_e(a) != 0) != _gcd_e(a))
+			rc = fail("coprime bit");
 	}
-	return(0);
+	mp_crypto_bn_leave(bn);
+	return(rc);
 }
 
 static int test_planted(void) {
@@ -707,11 +751,16 @@ static int test_planted(void) {
 	q[wp - 1] = 0xD0000001u;
 	p[0] = 3;
 	q[0] = 5;
-	for(spins = 0; spins < 64; spins++) {
-		if(mp_crypto_bn_mod_u32(p, wp, _E) != 1 && mp_crypto_bn_mod_u32(q, wp, _E) != 1)
-			break;
-		p[0] += 2;
-		q[0] += 2;
+	{
+		mp_crypto_lock_t bn = mp_crypto_bn_enter();
+
+		for(spins = 0; spins < 64; spins++) {
+			if(mp_crypto_bn_mod_u32(p, wp, _E) != 1 && mp_crypto_bn_mod_u32(q, wp, _E) != 1)
+				break;
+			p[0] += 2;
+			q[0] += 2;
+		}
+		mp_crypto_bn_leave(bn);
 	}
 	if(spins == 64 || !mp_crypto_rsa_test_pair(p, q))
 		return(fail("far pair"));
